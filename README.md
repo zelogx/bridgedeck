@@ -10,11 +10,11 @@ A live view of the network traffic on Proxmox VE, in your browser. Nothing is in
 | --- | --- |
 | ![Topology](assets/topology-en.png) | ![World map](assets/map-en.png) |
 
-The screens on this page use made-up data.
+The screenshots on this page use made-up data.
 
-- Moving diagrams and a world map of the traffic between guests, the LAN and the Internet
-- Connections that start from outside, and detection of port scans
-- Packet capture of the traffic you pick, with the result explained in plain words
+- Animated diagrams and a world map of the traffic between guests, the LAN and the Internet
+- Inbound connections from the Internet, with port scan detection
+- Packet capture of the traffic you pick, with the results explained in plain language
 - Temporary blocking of peers you pick (off by default)
 
 > This is an early version (0.1).
@@ -33,7 +33,7 @@ apt install ./bridgedeck_<version>_amd64.deb
 bridgedeck setup
 ```
 
-`setup` checks the environment first. If something does not fit, it stops without changing anything.
+`setup` checks the environment first. If a requirement is not met, it stops without changing anything.
 
 ### Check the download
 
@@ -47,7 +47,7 @@ It shows that the file was built from this repository and was not changed afterw
 
 ## Open
 
-Add the line shown at the end of `setup` to the **hosts file of the PC with your browser** (or register the name in your own DNS).
+Add the line shown at the end of `setup` to the **hosts file of the PC with your browser** (or add the name to your own DNS).
 
 ```
 192.0.2.10 bridgedeck-<node>.internal
@@ -97,8 +97,8 @@ The page follows your browser's language (English or Japanese). You can change i
 By default, Bridgedeck asks external servers for the following. Use `bridgedeck setup --local-only`, or empty `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf`, to turn this off.
 
 - Your own public IP (Cloudflare)
-- Your type of Internet line (STUN servers of Cloudflare and Google)
-- Names of peers by reverse lookup (the DNS server this host uses)
+- Your Internet connection type (STUN servers of Cloudflare and Google)
+- Names of peers, by reverse DNS lookup (the DNS server this host uses)
 
 Countries and operators are looked up in local data (DB-IP Lite), so no peer IP is sent out for that. `setup` asks before downloading the data.
 
@@ -117,12 +117,12 @@ bridgedeck uninstall            # remove everything
 
 © 2026 Zelogx
 
-- Bridgedeck is licensed under **AGPL-3.0** ([LICENSE](LICENSE)). It is free to use, also in companies. If you distribute a modified version, or let others use it over a network, provide the source including your changes under the same license
+- Bridgedeck is licensed under **AGPL-3.0** ([LICENSE](LICENSE)). It is free to use, including in companies. If you distribute it, or let others use a modified version over a network, you must provide the source, including your changes, under the same license
 - The eBPF programs (`bpf/`) are available under GPL-2.0 or BSD-2-Clause, at your choice
 - If the AGPL does not work for you (for example, to build it into a product without publishing the source), a **commercial license** will be available. Please contact us at [zelogx.com](https://www.zelogx.com/)
 - The license does not include permission to use the names or logos "Zelogx" and "Bridgedeck"
 - Country and operator data is the Lite version of [DB-IP](https://db-ip.com) (CC BY 4.0). Other components and their licenses are listed in `/usr/share/doc/bridgedeck/copyright` in the package
 
-Bug reports and requests are welcome as issues. Code contributions are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
+Bug reports and feature requests are welcome as issues. Code contributions are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Bridgedeck is not affiliated with or endorsed by Proxmox.

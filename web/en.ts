@@ -14,7 +14,7 @@ export const EN: Record<string, Entry> = {
   "閉じる": "Close", "やめる": "Cancel", "消す": "Delete", "止める": "Stop", "すべて": "all", "なし": "none", "できませんでした": "That did not work", "Bridgedeck につながりません": "Cannot reach Bridgedeck",
 
   // 図
-  "ゲスト": "Guest", "LAN の相手": "LAN peer", "外部の相手": "External peer", "インターネット": "Internet", "このホスト": "This host", "一斉送信": "Broadcast", "ほかの相手": "Other peers", "途中のルーター": "Router on the way",
+  "ゲスト": "Guest", "LAN の相手": "LAN peer", "外部の相手": "External peer", "インターネット": "Internet", "このホスト": "This host", "一斉送信": "Broadcast", "ほかの相手": "Other peers", "途中のルーター": "Router in between",
   "自分のパブリック IP{0}": "Your public IP{0}", "{0} の出口": "{0} exit", "（FW）": " (FW)", "戻りが見えない": "No return seen", "出口が見えない": "No exit seen", "{0} 件を止めています": "Blocking {0}", "{0} 断片": "{0} fragment",
   "国が不明": "Unknown country", "国のデータがありません": "No country data", "外から始まった接続は、まだありません": "No inbound connections yet", "{0}  {1} 回": "{0}  {1}×",
   "トポロジー": "Topology", "ブリッジ": "Bridges", "地図": "Map", "図の種類": "Type of view", "位置は、IP から推定した国の中心です": "Positions are country centers estimated from IPs",
@@ -33,10 +33,10 @@ export const EN: Record<string, Entry> = {
   // 上の数字と一覧
   "通信量（全体）": "Traffic (all)", "全体": "All", "相手": "Peers", "その他（ARP、ほかのゲスト宛てなど）": "Other (ARP, not for this guest, etc.)", "NIC とつなぎ先、通信量": "NICs, what they connect to, and traffic",
   "{0}{1}から": "From {0}", "{0}{1}へ": "To {0}", "{0} の通信量（NIC ごと）": "Traffic of {0} (per NIC)", "（件数の上限あり）": " (list is limited)", "すべての通信": "All traffic", "{0} との通信": "Traffic with {0}", "{0} の通信": "Traffic of {0}", "すべて表示": "Show all",
-  "PVE の FW": "PVE FW", "送 {0}": "out {0}", "受 {0}": "in {0}", "停止中": "idle", "NAT・推定": "NAT, guess", "確認中": "checking",
-  "インターネットに出たあと、戻ってくるのが見えません。回線、ルーターの転送、FW のどこかで止まっている可能性があります": "It went out to the Internet but does not come back. The line, port forwarding or a firewall may be stopping it",
+  "PVE の FW": "PVE FW", "送 {0}": "out {0}", "受 {0}": "in {0}", "停止中": "idle", "NAT・推定": "NAT, estimated", "確認中": "checking",
+  "インターネットに出たあと、戻ってくるのが見えません。回線、ルーターの転送、FW のどこかで止まっている可能性があります": "It went out to the Internet but does not come back. The Internet connection, port forwarding or a firewall may be stopping it",
   "{0} に入ったあと、出ていくのが見えません。FW や経路の設定で止まっている可能性があります": "It entered {0} but does not come out. A firewall or routing setting may be stopping it",
-  "届く範囲の目安: {0} の {1}": "Likely reaches on {0}: {1}", "ほかのゲストはなし": "no other guests",
+  "届く範囲の目安: {0} の {1}": "Estimated reach on {0}: {1}", "ほかのゲストはなし": "no other guests",
   "最初のデータを待っています": "Waiting for the first data", "取り付けているゲストがありません": "Not attached to any guest", "いまは通信がありません": "No traffic right now",
 
   // 状態
@@ -45,17 +45,17 @@ export const EN: Record<string, Entry> = {
 
   // 出口
   "インターネットへの出口": "Internet exits", "パブリック IP": "Public IP", "ゲートウェイ": "Gateway", "ホストの IP": "Host IP", "起動時に指定": "set at startup", "最近は確かめられていません": "not verified recently",
-  "回線種別（想定）: {0}": "Line type (estimated): {0}", "使えるポート（{0}）": "Usable ports ({0})",
+  "回線種別（想定）: {0}": "Connection type (estimated): {0}", "使えるポート（{0}）": "Usable ports ({0})",
 
   // 外から始まった接続
   "外から始まった接続": "Inbound connections", "その他の外部との通信": "Other external traffic", "期間": "Period", "並び": "Order",
   "{0} 件{1}の相手、{2} 回": (a, b, c) => `${a}${b} ${a === "1" && !b ? "peer" : "peers"}, ${c}×`, "海外から {0} 回（全体の {1}%）": "{0} from abroad ({1}% of all)",
-  "ポートスキャンの疑い（{0} か所）": a => `Suspected port scans (${s(a, "network")})`, "速い": "fast", "間隔を空ける": "slow", "IP を分ける": "spread over IPs", "止めています": "blocked", "スキャン": "scan",
+  "ポートスキャンの疑い（{0} か所）": a => `Suspected port scans (${s(a, "network")})`, "速い": "fast", "間隔を空ける": "slow", "IP を分ける": "distributed", "止めています": "blocked", "スキャン": "scan",
   "{0} の IP から {1} 種類のポート": (a, b) => `${s(b, "port")} from ${s(a, "IP")}`, "最近のポート: {0}": "Recent ports: {0}", "特徴が分かる {0} の IP のうち、{1} が同じ特徴{2}": "{1} of {0} fingerprinted IPs look the same{2}",
-  "同じ /24（IPv6 は /64）から 10 種類以上のポートを試したもの。別々の利用者が混ざることもあります": "10 or more ports tried from the same /24 (/64 for IPv6). Different users may be mixed",
+  "同じ /24（IPv6 は /64）から 10 種類以上のポートを試したもの。別々の利用者が混ざることもあります": "10 or more ports tried from the same /24 (/64 for IPv6). This may mix unrelated users",
   "1 時間ごとの回数。最大 {0} 回": "Connections per hour, peak {0}", "{0}: {1} 回": "{0}: {1}×", "この 1 時間": "This hour", "1 時間ごと（最大 {0} 回）": "Per hour (peak {0})", "狙われたポート（{0} 種類{1}）": "Targeted ports ({0}{1})",
   "Proxmox VE の画面（8006）を狙ったもの: {0} 回": "Aimed at the Proxmox VE web interface (8006): {0}×", "Proxmox VE の画面（8006）を狙ったものは、まだありません": "Nothing has aimed at the Proxmox VE web interface (8006) yet",
-  "国": "Countries", "運営元": "Operators", "{0} から数えています。{1}目印は、番号や名前からの推定です": "Counting since {0}. {1}Labels are guesses from numbers and names", "通信が多く、数えきれなかった時間があります。": "Some hours had too much traffic to count fully. ",
+  "国": "Countries", "運営元": "Operators", "{0} から数えています。{1}目印は、番号や名前からの推定です": "Counting since {0}. {1}Labels are guesses based on port numbers and names", "通信が多く、数えきれなかった時間があります。": "Some hours had too much traffic to count fully. ",
   "相手の一覧（{0} 件のうち {1} 件）": "Peers ({1} of {0})", "回数の多い順": "Most connections", "新しい順": "Newest", "回数は、期間の中だけでなく、数え始めてからの合計です": "Counts are totals since counting began, not only for this period",
   "が応答": "answered", "は応答せず": "did not answer",
 
@@ -72,7 +72,7 @@ export const EN: Record<string, Entry> = {
   "時間が来たので終了": "Time is up", "1 万パケットに達したので終了": "Reached 10,000 packets", "20 MB に達したので終了": "Reached 20 MB", "止めました": "Stopped",
   "{0} パケット、{1}": (a, b) => `${s(a, "packet")}, ${b}`, "中身も含む": "with payload", "ヘッダーだけ": "headers only", "キャプチャ中… {0}（{1}、{2}）": "Capturing… {0} ({1}, {2})", "{0}経過": "{0} elapsed", "残り約 {0}": "about {0} left",
   "キャプチャできませんでした: {0}": "Capture failed: {0}", "{0}（{1}）。{2}": "{0} ({1}). {2}", "統計を見る": "View statistics", "pcap をダウンロード": "Download pcap", "中身も含めて取り直す": "Capture again with payload", "前のキャプチャ（{0} 件、24 時間で消えます）": "Earlier captures ({0}, deleted after 24 hours)",
-  "読み込んでいます": "Loading", "統計を作れませんでした": "Could not make statistics", "統計を作れませんでした。pcap はダウンロードできます": "Could not make statistics. You can still download the pcap",
+  "読み込んでいます": "Loading", "統計を作れませんでした": "Could not create statistics", "統計を作れませんでした。pcap はダウンロードできます": "Could not create statistics. You can still download the pcap",
 
   // 統計
   "キャプチャの統計": "Capture statistics", "0.1% 未満": "under 0.1%", "0 秒": "0 s", "最大 {0}": "peak {0}", "通信量の推移": "Traffic over time", "通信量の推移。最大 {0}": "Traffic over time, peak {0}", "{0} 秒: {1}、{2} パケット": "{0} s: {1}, {2} packets", "{0} パケット": a => s(a, "packet"), "{0} 以上": "{0}+", "{0}〜{1}": "{0}–{1}",
@@ -89,14 +89,14 @@ export const EN: Record<string, Entry> = {
   "TCP の送り直しなどが {0} 回（データの {1}）": "TCP retransmissions etc.: {0} ({1} of data packets)", "ここを通ったあとで失われているものが多いようです。": "Most seem to be lost after passing this point.", "ここに届く前に失われたか、順番が入れ替わったものが多いようです。": "Most seem to be lost or reordered before reaching this point.", "この割合なら、ふつうは気にしなくてよい程度です。": "At this rate it is usually nothing to worry about.",
   "つながった後などの切断（RST）が {0} 回": "Resets (RST) after connecting etc.: {0}", "接続を始めた側から {0} 回、受けた側から {1} 回。{2}アプリが急いで閉じただけのことも多くあります。": "{0} from the opening side, {1} from the accepting side. {2}Often an application simply closed in a hurry.",
   "会話（{0} 件{1}）": "Conversations ({0}{1})", "のうち、量の多い {0} 件": ", showing the {0} largest", "始めた側": "Opened by", "受けた側": "Accepted by", "種類": "Type", "送り直しなど": "Retrans. etc.", "結果": "Result", "プロトコル": "Protocols",
-  "受けた側が何も返さず": "No reply at all", "受けた側が RST で拒否": "Refused with RST", "返事待ちのまま終了": "Ended while waiting for a reply", "つながった": "Connected", "途中から見た通信": "Seen from the middle",
+  "受けた側が何も返さず": "No reply at all", "受けた側が RST で拒否": "Refused with RST", "返事待ちのまま終了": "Ended while waiting for a reply", "つながった": "Connected", "途中から見た通信": "Already in progress",
   "接続の要求 {0} 回のうち {1} 回。{2}": "{1} of {0} attempts. {2}", "接続の要求 {0} 回のうち {1} 回": "{1} of {0} attempts", "RST も返していない": "No RST either", "始めた側が {0} 回": "the opener {0}×", "受けた側が {0} 回": "the accepter {0}×", "RST を{0}送った": "RST sent by {0}",
   "パケットの大きさ（バイト）": "Packet sizes (bytes)", "1519 以上は、分割や結合を NIC に任せているため、まとめて渡されたものです。異常ではありません。": "Sizes of 1519 and above are packets handed over in bulk because the NIC does the splitting and merging. This is normal.",
 
   // ブロック
   "ブロック": "Block", "{0} を止める": "Block {0}", "{0} への接続を止める": "Block connections to {0}", "{0} を止めました": "Blocked {0}", "{0} を解除しました": "Unblocked {0}", "解除": "Unblock", "すべて解除": "Unblock all", "すべて解除しました": "All blocks removed", "止めているもの（{0} 件）": "Blocked ({0})",
   "すべてのゲスト": "All guests", "範囲": "Range", "守るゲスト": "Guest to protect", "返し方": "Response", "期限": "Duration", "期限なし": "No expiry", "{0}（256 個の IP）": "{0} (256 IPs)", "RST を返す（閉じていると伝える）": "Send RST (looks closed)", "捨てる（何も返さない）": "Drop (no reply)", "捨てる": "Drop",
-  "この範囲からは、これまでに {0} の IP から {1} 回来ています。": "So far {1} connections from {0} IPs in this range.", "この範囲から来た記録はありません。": "Nothing recorded from this range.", "そのうち {0} の IP には、ゲストが応答していました。使っている人がいるかもしれません。": "A guest answered {0} of these IPs. Someone may be using it.",
+  "この範囲からは、これまでに {0} の IP から {1} 回来ています。": "So far {1} connections from {0} IPs in this range.", "この範囲から来た記録はありません。": "Nothing recorded from this range.", "そのうち {0} の IP には、ゲストが応答していました。使っている人がいるかもしれません。": "A guest answered {0} of these IPs. They may be legitimate users.",
   "止めるのは、相手から始まる TCP の接続だけです。つながっている通信と、ゲストから始める通信は止まりません。": "Only TCP connections opened by the peer are blocked. Existing connections and those opened by the guest are not affected.",
   "あと {0} 秒": "{0} s left", "あと {0} 分": "{0} min left", "あと {0} 時間": "{0} h left", "あと {0} 日": a => `${s(a, "day")} left`, "{0}・{1}・{2}・止めた回数 {3}{4}": "{0} · {1} · {2} · blocked {3}×{4}",
   "ずっと止めるには": "To block permanently", "足す相手": "Peer to add", "止めているものすべて（{0} 件）": "Everything blocked now ({0})", "最初に 1 回だけ（IPSet とルールを作る）": "Once, at first (create the IPSet and rules)", "相手を IPSet に足す": "Add peers to the IPSet",

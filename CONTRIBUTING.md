@@ -1,8 +1,8 @@
 # Contributing
 
-- **Bug reports, requests and questions**: please open an issue, in English or Japanese. The output of `bridgedeck status` and your PVE and kernel versions help. Remove public IPs, tokens and the like before posting
+- **Bug reports, feature requests and questions**: please open an issue, in English or Japanese. The output of `bridgedeck status` and your PVE and kernel versions help. Remove public IPs, tokens and the like before posting
 - **Security issues**: please do not open an issue. Contact us through [zelogx.com](https://www.zelogx.com/)
-- **Code (pull requests)**: not accepted for now. Bridgedeck is developed by one person and is also offered under a commercial license, so the handling of rights has to be settled first. Ideas for a fix, described in words in an issue, are very welcome
+- **Code (pull requests)**: not accepted for now. Bridgedeck is developed by one person and is also offered under a commercial license, so the rights to contributed code have to be sorted out first. Ideas for a fix, described in words in an issue, are very welcome
 
 # 参加のしかた
 

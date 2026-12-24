@@ -36,7 +36,7 @@ Usage: bridgedeck <command>
       --port PORT          default: 8787
       --guests all|ID,…    guests to watch (default: all)
       --geo / --no-geo     download country and operator data (DB-IP Lite, about 18 MB) or not (default: ask)
-      --local-only         no external queries (own public IP, line type, reverse DNS of peers)
+      --local-only         no external queries (own public IP, connection type, reverse DNS of peers)
   status     check that everything is running
   geo        update the country and operator data
   cert       renew the certificate (done automatically before it expires)
@@ -125,7 +125,7 @@ setup() {
     esac; shift
   done
   [ ! -e $D ] || die "$(t "すでに設定があります（$D）。やり直すには、先に bridgedeck uninstall を実行してください" "Already set up ($D). To start over, run bridgedeck uninstall first")"
-  [[ $name =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])$ ]] || die "$(t "名前の形がおかしい: $name" "Malformed name: $name")"
+  [[ $name =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])$ ]] || die "$(t "名前の形がおかしい: $name" "Invalid name: $name")"
   [ "$name" != "$node" ] && [ "$name" != "$(hostname -f 2>/dev/null)" ] || die "$(t "PVE と同じホスト名は使えません（PVE の Cookie が届くため）" "Cannot use the same host name as PVE (its cookie would be sent to Bridgedeck)")"
   [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "$(t "ポートの指定がおかしい: $port" "Invalid port: $port")"
   [[ $guests =~ ^(all|[1-9][0-9]*(,[1-9][0-9]*)*)$ ]] || die "$(t "--guests には all か、VMID をカンマ区切りで指定してください" "--guests needs \"all\" or VMIDs separated by commas")"
@@ -145,7 +145,7 @@ GUESTS=$guests
 # $(t "待ち受ける IP とポート" "IPs and ports to listen on")
 LISTEN=127.0.0.1:$port,$ip:$port
 # $(t "-public-ip: 自分のパブリック IP を Cloudflare に聞く" "-public-ip: ask Cloudflare for your public IP")
-# $(t "-line: 回線の種類を Cloudflare と Google の STUN サーバーで調べる" "-line: check the line type with the STUN servers of Cloudflare and Google")
+# $(t "-line: 回線の種類を Cloudflare と Google の STUN サーバーで調べる" "-line: check the connection type with the STUN servers of Cloudflare and Google")
 # $(t "-rdns: 相手の IP を、このホストの DNS サーバーで逆引きする" "-rdns: reverse lookup of peer IPs with this host's DNS server")
 WEB_OPTS="$opts"
 C
@@ -184,7 +184,7 @@ Done.
 
 M
   fi
-  [ -z "$opts" ] || t "外への問い合わせ（パブリック IP、回線の種類、逆引き）は有効です。やめるには $D/bridgedeck.conf の WEB_OPTS を空にしてください" "External queries (public IP, line type, reverse DNS) are on. To turn them off, empty WEB_OPTS in $D/bridgedeck.conf"
+  [ -z "$opts" ] || t "外への問い合わせ（パブリック IP、回線の種類、逆引き）は有効です。やめるには $D/bridgedeck.conf の WEB_OPTS を空にしてください" "External queries (public IP, connection type, reverse DNS) are on. To turn them off, empty WEB_OPTS in $D/bridgedeck.conf"
   if pve-firewall status 2>/dev/null | grep 'Status: enabled' >/dev/null; then t "PVE のファイアウォールが有効です。開けないときは、ホストの $port/tcp を許可してください" "The PVE firewall is enabled. If the page does not open, allow $port/tcp on the host"; fi
 }
 

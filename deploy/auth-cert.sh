@@ -7,10 +7,10 @@
 set -euo pipefail
 umask 077
 t() { if [ "${BD_LANG:-ja}" = ja ]; then echo "$1"; else echo "$2"; fi; }
-[ $# -gt 0 ] || { t "開くホスト名を指定してください" "Give the host name to open"; exit 1; }
+[ $# -gt 0 ] || { t "開くホスト名を指定してください" "Specify the host name to open"; exit 1; }
 SAN=DNS:localhost,IP:127.0.0.1
 for n in "$@"; do
-  [[ $n =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])$ ]] || { t "ホスト名の形がおかしい: $n" "Malformed host name: $n"; exit 1; }
+  [[ $n =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])$ ]] || { t "ホスト名の形がおかしい: $n" "Invalid host name: $n"; exit 1; }
   [ "$n" != "$(hostname)" ] && [ "$n" != "$(hostname -f)" ] || { t "PVE と同じホスト名は使えません（PVE の Cookie が届くため）" "Cannot use the same host name as PVE (its cookie would be sent to Bridgedeck)"; exit 1; }
   SAN+=,DNS:$n
 done

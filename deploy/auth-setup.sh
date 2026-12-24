@@ -7,7 +7,7 @@
 set -euo pipefail
 umask 077
 t() { if [ "${BD_LANG:-ja}" = ja ]; then echo "$1"; else echo "$2"; fi; }
-[ $# -gt 0 ] || { t "開くホスト名を指定してください（例: bridgedeck.internal）" "Give the host name to open (e.g. bridgedeck.internal)"; exit 1; }
+[ $# -gt 0 ] || { t "開くホスト名を指定してください（例: bridgedeck.internal）" "Specify the host name to open (e.g. bridgedeck.internal)"; exit 1; }
 D=/etc/bridgedeck; [ ! -e $D ] || { t "$D がすでにあります。先に auth-remove.sh を実行してください" "$D already exists. Run auth-remove.sh first"; exit 1; }
 if grep -qE '^(user:bridgedeck@pve:|group:bridgedeck-(capture|block):)' /etc/pve/user.cfg; then t "同じ名前のユーザーかグループがすでにあります" "A user or group with the same name already exists"; exit 1; fi
 mkdir $D

@@ -664,7 +664,7 @@ func main() {
 	blockSocket := flag.String("block", "", "bridgedeck-block's Unix socket; blocking is disabled if empty")
 	blockGuests := flag.String("block-guests", "", "guests that can be blocked for (same as bridgedeck-block -guests, so the page can offer them)")
 	exitFile := flag.String("exit-file", "", "file in the same format as -exit; changes by other tools apply without a restart")
-	lineHost := flag.Bool("line", false, "check this host's line type once a day (asks the STUN servers of Cloudflare and Google)")
+	lineHost := flag.Bool("line", false, "check this host's connection type once a day (asks the STUN servers of Cloudflare and Google)")
 	lineDir := flag.String("line-dir", "", "directory with results for other exits (output of bridgedeck-line -json) named <bridge>.json")
 	flag.Parse()
 	log.SetFlags(0)
