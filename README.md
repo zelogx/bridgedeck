@@ -26,7 +26,16 @@ Bridgedeck is most interesting on a host where several VMs and containers are al
 - Proxmox VE 9 (tested with 9.0.3 and 9.3.1), a single node
 - In a cluster, it can be installed on one node only
 
+## What it does to your host
+
+- **It only watches.** Small eBPF programs on the host side of each guest's NIC count packets and pass them on. Network, firewall and guest settings of PVE are not changed. The only exception is blocking, which is off until you turn it on
+- **It is light.** The services used less than 0.1% of one CPU core, even while a VM and a container exchanged about 65 Gbps, and about 30 to 50 MB of memory in total. The eBPF programs add a little work for each packet: in that test, the top speed from the VM to the container was about 10% lower (64 instead of 70 Gbps), and in the other direction there was no clear difference. Very many small packets per second have not been measured yet
+- **It spares your disk.** Live data stays in memory. Only small summaries (once an hour) and the captures you take are written to disk
+- **If it stops, your traffic does not.** Guests keep communicating, and everything that was blocked passes again
+
 ## Install
+
+Download the deb from [Releases](https://github.com/zelogx/bridgedeck/releases) to the PVE host, then run as root:
 
 ```bash
 apt install ./bridgedeck_<version>_amd64.deb
@@ -44,6 +53,10 @@ gh attestation verify bridgedeck_<version>_amd64.deb --repo zelogx/bridgedeck --
 ```
 
 It shows that the file was built from this repository and was not changed afterwards. The list of bundled components (SBOM, CycloneDX) is next to the deb, and in `/usr/share/doc/bridgedeck/sbom.cdx.json` after installation.
+
+### Update
+
+Install the newer deb in the same way (`apt install ./bridgedeck_<version>_amd64.deb`). Settings and records are kept.
 
 ## Open
 
@@ -112,6 +125,13 @@ bridgedeck uninstall            # remove everything
 ```
 
 `uninstall` removes the services, records and settings, and the user, token and groups created in PVE. What remains are the journal entries, and packages that were installed along with it (such as tcpdump, if you did not have it).
+
+## Limits of this version
+
+- Runs on a single node. Connections that existed before Bridgedeck started may be missing their path through a router
+- **What the PVE firewall drops before it reaches the guest is not shown.** Bridgedeck counts at the guest's NIC, behind the firewall
+- Only IPv4 TCP connections can be blocked. When the PVE firewall is active for the guest, "Send RST" looks like no reply to the peer, because the PVE firewall drops the RST. The same happens to the guest's own RST
+- Tested with Linux bridges: with and without the PVE firewall, VLAN tags, VLAN-aware bridges, and 32 NICs. SDN VNets and Open vSwitch have not been tested yet
 
 ## License
 

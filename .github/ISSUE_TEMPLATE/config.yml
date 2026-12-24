@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem / 脆弱性
+    url: https://github.com/zelogx/bridgedeck/security
+    about: Please do not open a public issue / 公開の Issue には書かないでください

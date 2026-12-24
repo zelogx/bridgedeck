@@ -43,7 +43,7 @@ type rawRule struct {
 type Engine struct {
 	mu    sync.Mutex
 	coll  *ebpf.Collection
-	links map[int]attached
+	links map[int]*attached
 	rules map[ID]Rule
 	path  string // 規則を残すファイル
 	now   func() time.Time
@@ -61,7 +61,12 @@ type attached struct {
 	vmid int
 	macs map[[6]byte]bool
 	l    link.Link
+	next time.Time     // 次に MAC を見直す時刻
+	wait time.Duration // 見直しの間隔
 }
+
+// MAC の見直しは、新しいものが見つからない間、だんだん間を空ける
+const learnMin, learnMax = 10 * time.Second, time.Minute
 
 func program() (*ebpf.Collection, error) {
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
@@ -95,7 +100,7 @@ func New(dir string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{coll: coll, links: map[int]attached{}, rules: map[ID]Rule{}, path: filepath.Join(dir, "rules.json"), now: time.Now}
+	e := &Engine{coll: coll, links: map[int]*attached{}, rules: map[ID]Rule{}, path: filepath.Join(dir, "rules.json"), now: time.Now}
 	old, err := load(e.path)
 	if err != nil {
 		log.Print("cannot read the saved rules, starting with nothing blocked: ", err)
@@ -274,7 +279,7 @@ func (e *Engine) Sync(want []nic.NIC) {
 			log.Printf("attach %s: NG %v", n.Name, err)
 			continue
 		}
-		e.links[n.Index] = attached{n.Name, n.VMID, map[[6]byte]bool{}, l}
+		e.links[n.Index] = &attached{name: n.Name, vmid: n.VMID, macs: map[[6]byte]bool{}, l: l}
 		e.learn(n.Index)
 		log.Printf("attach %s: OK", n.Name)
 	}
@@ -286,6 +291,7 @@ func (e *Engine) learn(i int) {
 	a := e.links[i]
 	macs, err := nic.LearnedMACs(i)
 	if err != nil {
+		a.again(false, e.now())
 		return
 	}
 	n := len(a.macs)
@@ -294,17 +300,29 @@ func (e *Engine) learn(i int) {
 			a.macs[m] = true
 		}
 	}
+	a.again(len(a.macs) != n, e.now())
 	if len(a.macs) != n {
 		_ = e.coll.Maps["bk_nics"].Put(uint32(i), rawNIC{uint32(a.vmid), uint32(len(a.macs))})
 	}
 }
 
-// Learn は、取り付け中の NIC すべてで、ゲストの MAC を見直す。
+// again は、次に見直す時刻を決める。
+func (a *attached) again(found bool, now time.Time) {
+	a.wait = min(max(2*a.wait, learnMin), learnMax)
+	if found {
+		a.wait = learnMin
+	}
+	a.next = now.Add(a.wait)
+}
+
+// Learn は、取り付け中の NIC のうち、時刻が来たもので、ゲストの MAC を見直す。
 func (e *Engine) Learn() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for i := range e.links {
-		e.learn(i)
+	for i, a := range e.links {
+		if !e.now().Before(a.next) {
+			e.learn(i)
+		}
 	}
 }
 

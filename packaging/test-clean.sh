@@ -10,7 +10,7 @@ t() { local n=$1; shift; if "$@" >"$T/out" 2>&1; then ok "$n"; else ng "$n"; tai
 if [ -e /etc/bridgedeck ] || dpkg -s bridgedeck >/dev/null 2>&1; then echo "Bridgedeck がもう入っています"; exit 1; fi
 
 # 入れたもの以外でも変わりうるもの（ログ、時計で書かれるもの、dpkg と PVE の内部の記録）は除く
-SKIP='^(/var/(log|cache|tmp)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync))|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache)'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
+SKIP='^(/var/(log|cache|tmp|backups)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync))|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache)'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
 snap() {
   echo "[ファイル]"
   find /etc /usr /var /opt /root /home /run/systemd/system -xdev \( -type f -printf '%p %m %u %g %s\n' -o -type l -printf '%p -> %l\n' -o -type d -printf '%p %m %u %g\n' \) 2>/dev/null | grep -vE "$SKIP" | sort

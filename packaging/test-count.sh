@@ -28,7 +28,9 @@ while o < len(b):
     _, _, c, n = struct.unpack("<IIII", b[o:o + 16]); x = b[o + 16:o + 16 + c]; o += 16 + c
     et = struct.unpack("!H", x[12:14])[0]; i = x[14:]
     if et == 0x800: h = (i[0] & 15) * 4; pr = i[9]; s, d, t = socket.inet_ntoa(i[12:16]), socket.inet_ntoa(i[16:20]), i[h:]
-    elif et == 0x86dd: pr = i[6]; s, d, t = socket.inet_ntop(10, i[8:24]), socket.inet_ntop(10, i[24:40]), i[40:]
+    elif et == 0x86dd:
+        pr = i[6]; s, d, t = socket.inet_ntop(10, i[8:24]), socket.inet_ntop(10, i[24:40]), i[40:]
+        if pr == 0: pr, t = t[0], t[(t[1] + 1) * 8:]  # ホップバイホップの拡張ヘッダー（MLD など）
     else: continue
     sp, dp = struct.unpack("!HH", t[:4]) if pr in (6, 17) else (0, 0); k = (pr, s, sp, d, dp); W[k] += n
     if x[0] & 1: other[k] = 1

@@ -1,0 +1,9 @@
+name: Request or question / 要望・質問
+description: An idea, a request or a question / 案、要望、質問
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do or know? / したいこと、知りたいこと
+    validations:
+      required: true

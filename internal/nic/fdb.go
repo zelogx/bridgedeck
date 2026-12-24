@@ -14,7 +14,7 @@ import (
 // LearnedMACs は、ブリッジが NIC（ifindex）の先に見つけた MAC を返す。
 // ホスト側の NIC 自身の MAC（permanent）は含めない。
 func LearnedMACs(index int) ([][6]byte, error) {
-	msgs, err := dumpFDB()
+	msgs, err := dumpFDB(index)
 	if err != nil {
 		return nil, err
 	}
@@ -34,8 +34,10 @@ func LearnedMACs(index int) ([][6]byte, error) {
 	return out, nil
 }
 
+// 1 つの NIC の分だけを、カーネルに選んで返させる。全体は、VLAN aware のブリッジでは NIC 1 枚あたり
+// 約 4,000 行（許可した VLAN の数だけ）に増えるため。厳しい検査（STRICT_CHK）を頼まないと、ifindex は無視される。
 // syscall.NetlinkRIB は要求の本体が短く、FDB では空の結果になるので使えない。
-func dumpFDB() ([]syscall.NetlinkMessage, error) {
+func dumpFDB(index int) ([]syscall.NetlinkMessage, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, err
@@ -44,11 +46,14 @@ func dumpFDB() ([]syscall.NetlinkMessage, error) {
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 2}); err != nil {
 		return nil, err
 	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_NETLINK, unix.NETLINK_GET_STRICT_CHK, 1); err != nil {
+		return nil, err
+	}
 	req := make([]byte, unix.SizeofNlMsghdr+unix.SizeofNdMsg)
 	*(*unix.NlMsghdr)(unsafe.Pointer(&req[0])) = unix.NlMsghdr{
 		Len: uint32(len(req)), Type: unix.RTM_GETNEIGH, Flags: unix.NLM_F_REQUEST | unix.NLM_F_DUMP, Seq: 1,
 	}
-	req[unix.SizeofNlMsghdr] = unix.AF_BRIDGE // ndmsg の先頭
+	*(*unix.NdMsg)(unsafe.Pointer(&req[unix.SizeofNlMsghdr])) = unix.NdMsg{Family: unix.AF_BRIDGE, Ifindex: int32(index)}
 	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}

@@ -31,3 +31,15 @@ func TestCheck(t *testing.T) {
 		t.Error("構造体の大きさ")
 	}
 }
+
+func TestAgain(t *testing.T) {
+	a, now := &attached{}, time.Unix(1e9, 0)
+	for i, x := range []struct {
+		found bool
+		want  time.Duration
+	}{{false, 10 * time.Second}, {true, 10 * time.Second}, {false, 20 * time.Second}, {false, 40 * time.Second}, {false, time.Minute}, {false, time.Minute}, {true, 10 * time.Second}} {
+		if a.again(x.found, now); a.wait != x.want || !a.next.Equal(now.Add(x.want)) {
+			t.Errorf("%d: %v", i, a.wait)
+		}
+	}
+}
