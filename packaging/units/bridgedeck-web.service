@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Bridgedeck web (web interface)
+PartOf=bridgedeck.service
+Wants=network-online.target
+After=network-online.target bridgedeck-collector.service pveproxy.service
+StartLimitIntervalSec=0
+
+[Service]
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=256M
+DynamicUser=yes
+Group=bridgedeck
+EnvironmentFile=/etc/bridgedeck/bridgedeck.conf
+User=bridgedeck-web
+CapabilityBoundingSet=
+PrivateDevices=yes
+StateDirectory=bridgedeck-web
+StateDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LoadCredential=ca.pem:/etc/bridgedeck/ca.pem
+LoadCredential=token:/etc/bridgedeck/token
+LoadCredential=cert.pem:/etc/bridgedeck/cert.pem
+LoadCredential=key.pem:/etc/bridgedeck/key.pem
+LoadCredential=name:/etc/bridgedeck/name
+ExecStart=/usr/lib/bridgedeck/bridgedeck-web -auth credentials -listen ${LISTEN} -state /var/lib/bridgedeck-web -geo /var/lib/bridgedeck/geo -capture /run/bridgedeck-capture.sock -block /run/bridgedeck-block/block.sock -block-guests ${GUESTS} $WEB_OPTS
+Restart=on-failure
+RestartSec=2

@@ -1,0 +1,256 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+# Zelogx Bridgedeck の導入・状態の確認・片付け（root で実行）
+set -euo pipefail
+if [ "${1:-}" = --lang ] && [ $# -ge 2 ]; then BD_LANG=$2; shift 2; fi
+D=/etc/bridgedeck; L=/usr/lib/bridgedeck; GEO=/var/lib/bridgedeck/geo
+. $L/lang.sh
+. $L/cleanup.sh
+export LC_ALL=C.UTF-8
+
+usage() {
+  if [ "$BD_LANG" = ja ]; then cat <<'U'
+使い方: bridgedeck <コマンド>
+  setup      はじめの設定をして、起動する
+      --name 名前          ブラウザで開くホスト名（既定: bridgedeck-<ノード名>.internal）
+      --listen IP          待ち受ける IP（既定: デフォルトルートのある NIC の IP）
+      --port 番号          既定: 8787
+      --guests all|番号,…  見るゲスト（既定: all）
+      --geo / --no-geo     国と運営元のデータ（DB-IP Lite、約 18MB）を取ってくるか（既定: たずねる）
+      --local-only         外への問い合わせ（自分のパブリック IP、回線の種類、相手の名前の逆引き）をしない
+  status     動いているかを確かめる
+  geo        国と運営元のデータを、新しいものにする
+  cert       証明書を作り直す（期限が近ければ自動で行う）
+  block enable|disable|list|clear
+             相手を止める機能を使う・やめる、止めているものを見る・すべて外す（既定では使わない）
+  uninstall  すべて消す（--yes で確認を省く）
+  version
+表示の言語は、bridgedeck --lang ja|en <コマンド> で選べる
+U
+  else cat <<'U'
+Usage: bridgedeck <command>
+  setup      configure Bridgedeck and start it
+      --name NAME          host name to open in the browser (default: bridgedeck-<node>.internal)
+      --listen IP          IP to listen on (default: IP of the NIC with the default route)
+      --port PORT          default: 8787
+      --guests all|ID,…    guests to watch (default: all)
+      --geo / --no-geo     download country and operator data (DB-IP Lite, about 18 MB) or not (default: ask)
+      --local-only         no external queries (own public IP, line type, reverse DNS of peers)
+  status     check that everything is running
+  geo        update the country and operator data
+  cert       renew the certificate (done automatically before it expires)
+  block enable|disable|list|clear
+             turn blocking on or off, list what is blocked, or remove all blocks (off by default)
+  uninstall  remove everything (--yes skips the question)
+  version
+Choose the language with: bridgedeck --lang ja|en <command>
+U
+  fi
+}
+die() { echo "bridgedeck: $*" >&2; exit 1; }
+need_setup() { [ -f $D/created ] && [ -f $D/bridgedeck.conf ] || die "$(t "まだ設定していません。bridgedeck setup を実行してください" "Not set up yet. Run: bridgedeck setup")"; }
+
+# 何も変えずに、動かせる環境かを確かめる
+check() {
+  local v k bad=0
+  no() { echo "  NG  $1"; bad=1; }
+  ok() { echo "  OK  $1"; }
+  v=$(pveversion 2>/dev/null | sed -n 's|^pve-manager/\([0-9]*\)\..*|\1|p')
+  if [ "$v" = 9 ]; then ok "Proxmox VE 9"; else no "$(t "Proxmox VE 9 が必要です（いまは ${v:-不明}）" "Proxmox VE 9 is required (this is ${v:-unknown})")"; fi
+  k=$(uname -r)
+  if [ "$(printf '%s\n' 6.6 "${k%%-*}" | sort -V | head -1)" = 6.6 ]; then ok "$(t "カーネル $k" "Kernel $k")"; else no "$(t "カーネル 6.6 以降が必要です（いまは $k）" "Kernel 6.6 or later is required (this is $k)")"; fi
+  if [ -r /sys/kernel/btf/vmlinux ]; then ok "$(t "カーネルの BTF" "Kernel BTF")"; else no "$(t "カーネルの BTF がありません" "Kernel BTF is missing")"; fi
+  # 本番と同じ権限で読み込む。root で試すと、本番では通らないものも通ってしまう
+  if k=$(systemd-run -q --wait --pipe --collect -p DynamicUser=yes -p "AmbientCapabilities=CAP_BPF CAP_NET_ADMIN" -p "CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN" \
+      /bin/sh -c "$L/bridgedeck-collector -check && $L/bridgedeck-block -check" 2>&1); then ok "$(t "eBPF の読み込み" "Loading eBPF")"; else no "$(t "このカーネルでは eBPF を読み込めません" "eBPF does not load on this kernel"): $(printf '%s' "$k" | tail -1 | cut -c1-200)"; fi
+  if [ -f /etc/pve/pve-root-ca.pem ] && [ -f /etc/pve/priv/pve-root-ca.key ] && [ -f /etc/pve/user.cfg ]; then ok "/etc/pve"; else no "$(t "/etc/pve が読めません" "Cannot read /etc/pve")"; fi
+  if grep -qE '^(user:bridgedeck@pve:|group:bridgedeck-(capture|block):)' /etc/pve/user.cfg 2>/dev/null; then no "$(t "PVE に bridgedeck のユーザーかグループがすでにあります（クラスタのほかのノードに入れたか、前に入れたものの残り）" "A bridgedeck user or group already exists in PVE (installed on another cluster node, or left over)")"; fi
+  if ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -xF -- "$1" >/dev/null; then ok "$(t "待ち受ける IP $1" "Listen IP $1")"; else no "$(t "IP $1 は、このホストにありません" "This host does not have the IP $1")"; fi
+  if ss -Hltn "sport = :$2" | grep . >/dev/null; then no "$(t "ポート $2 は、ほかのものが使っています" "Port $2 is already in use")"; else ok "$(t "ポート $2" "Port $2")"; fi
+  return $bad
+}
+
+# 1 つの月の分を、$1 のディレクトリに取ってくる
+fetch_geo() {
+  local k f
+  for k in country asn; do
+    f="$1/dbip-$k-lite-$2.mmdb"
+    curl -fsS --proto '=https' --max-time 180 -o "$f.gz" "https://download.db-ip.com/free/dbip-$k-lite-$2.mmdb.gz" 2>/dev/null || return 1
+    gunzip "$f.gz" 2>/dev/null || return 1
+  done
+}
+get_geo() {
+  local m t
+  for m in "$(date -u +%Y-%m)" "$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)"; do # 月の初めは、まだないことがある
+    t=$(mktemp -d) || return 1
+    if fetch_geo "$t" "$m"; then
+      mkdir -p $GEO; chmod 755 /var/lib/bridgedeck $GEO
+      install -m 644 "$t/dbip-country-lite-$m.mmdb" "$t/dbip-asn-lite-$m.mmdb" $GEO/
+      find $GEO -maxdepth 1 -type f -name 'dbip-*.mmdb' ! -name "*-$m.mmdb" -delete
+      rm -rf "${t:?}"; t "国と運営元のデータ: $m 版（DB-IP Lite、CC BY 4.0）" "Country and operator data: $m (DB-IP Lite, CC BY 4.0)"; return 0
+    fi
+    rm -rf "${t:?}"
+  done
+  t "国と運営元のデータを取れませんでした。後で bridgedeck geo を実行してください" "Could not download the country and operator data. Run bridgedeck geo later" >&2
+  return 1
+}
+
+reach() { curl -fsS --noproxy '*' --max-time 3 --cacert $D/ca.pem --resolve "$1:$2:127.0.0.1" -o /dev/null "https://$1:$2/" 2>/dev/null; }
+port_of() { sed -n 's/^LISTEN=[^,]*:\([0-9]*\).*/\1/p' $D/bridgedeck.conf; }
+
+stop_all() {
+  systemctl disable -q --now bridgedeck-block.service bridgedeck.service 2>/dev/null || true
+  systemctl stop bridgedeck-collector.service bridgedeck-web.service bridgedeck-capture.socket bridgedeck-capture.service bridgedeck-cert.timer 2>/dev/null || true
+  systemctl reset-failed 'bridgedeck*' 2>/dev/null || true
+}
+undo() {
+  trap - EXIT INT TERM
+  t "失敗したので、作ったものを消します。直前の記録:" "Failed. Removing what was created. Last log lines:" >&2
+  journalctl -q --no-pager -n 15 -u 'bridgedeck*' >&2 2>/dev/null || true
+  stop_all; bd_cleanup; exit 1
+}
+
+setup() {
+  local node name ip port=8787 guests=all geo=ask opts="-public-ip -line -rdns" a i
+  node=$(hostname); name="bridgedeck-$node.internal"
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1) || true
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --name|--listen|--port|--guests)
+        [ $# -ge 2 ] || die "$(t "$1 には値が必要です" "$1 needs a value")"
+        case $1 in --name) name=$2;; --listen) ip=$2;; --port) port=$2;; --guests) guests=$2;; esac; shift;;
+      --geo) geo=yes;; --no-geo) geo=no;; --local-only) opts="";;
+      *) die "$(t "分からない指定: $1" "Unknown option: $1")";;
+    esac; shift
+  done
+  [ ! -e $D ] || die "$(t "すでに設定があります（$D）。やり直すには、先に bridgedeck uninstall を実行してください" "Already set up ($D). To start over, run bridgedeck uninstall first")"
+  [[ $name =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])$ ]] || die "$(t "名前の形がおかしい: $name" "Malformed name: $name")"
+  [ "$name" != "$node" ] && [ "$name" != "$(hostname -f 2>/dev/null)" ] || die "$(t "PVE と同じホスト名は使えません（PVE の Cookie が届くため）" "Cannot use the same host name as PVE (its cookie would be sent to Bridgedeck)")"
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "$(t "ポートの指定がおかしい: $port" "Invalid port: $port")"
+  [[ $guests =~ ^(all|[1-9][0-9]*(,[1-9][0-9]*)*)$ ]] || die "$(t "--guests には all か、VMID をカンマ区切りで指定してください" "--guests needs \"all\" or VMIDs separated by commas")"
+  [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "$(t "待ち受ける IP が分かりません。--listen で指定してください" "Cannot tell which IP to listen on. Use --listen")"
+  t "環境を確かめます" "Checking the environment"
+  check "$ip" "$port" || die "$(t "上の NG を直してから、もう一度実行してください（まだ何も変えていません）" "Fix the items marked NG and run this again (nothing has been changed yet)")"
+  if [ $geo = ask ]; then
+    geo=no
+    if [ -t 0 ]; then read -r -p "$(t "国と運営元のデータ（DB-IP Lite、約 18MB）を取ってきますか？ 地図に必要です [Y/n]" "Download country and operator data (DB-IP Lite, about 18 MB)? The map needs it [Y/n]") " a; [[ $a =~ ^[Nn] ]] || geo=yes; fi
+  fi
+  trap undo EXIT INT TERM # どこで止まっても、必ず片付ける
+  QUIET=1 $L/auth-setup.sh "$name"
+  cat > $D/bridgedeck.conf <<C
+# $(t "Bridgedeck の設定。変えたら systemctl restart bridgedeck" "Bridgedeck settings. After a change: systemctl restart bridgedeck")
+# $(t "見るゲスト。all か、VMID をカンマ区切りで" "Guests to watch: all, or VMIDs separated by commas")
+GUESTS=$guests
+# $(t "待ち受ける IP とポート" "IPs and ports to listen on")
+LISTEN=127.0.0.1:$port,$ip:$port
+# $(t "-public-ip: 自分のパブリック IP を Cloudflare に聞く" "-public-ip: ask Cloudflare for your public IP")
+# $(t "-line: 回線の種類を Cloudflare と Google の STUN サーバーで調べる" "-line: check the line type with the STUN servers of Cloudflare and Google")
+# $(t "-rdns: 相手の IP を、このホストの DNS サーバーで逆引きする" "-rdns: reverse lookup of peer IPs with this host's DNS server")
+WEB_OPTS="$opts"
+C
+  if [ $geo = yes ]; then get_geo || true; fi
+  systemctl enable -q --now bridgedeck.service
+  i=0; until reach "$name" "$port" && systemctl is-active -q bridgedeck-collector.service; do i=$((i + 1)); [ $i -lt 40 ] || { t "画面か、通信の集計が始まりません" "The web page or the collector did not start" >&2; exit 1; }; sleep .5; done
+  trap - EXIT INT TERM
+  if [ "$BD_LANG" = ja ]; then
+  cat <<M
+
+できました。
+
+1. ブラウザを使う PC の hosts に、次の 1 行を足してください
+     $ip $name
+2. 開く: https://$name:$port/
+   PVE のアカウントでログインします。証明書は PVE の CA で署名しています
+   IP アドレスでは開けません（PVE 本体のログイン情報が Bridgedeck に届かないようにするため）
+   hosts を変えられないときは: ssh -L $port:localhost:$port root@$ip として https://localhost:$port/ を開く
+3. キャプチャできる人を決めるには:
+     pveum user modify <ユーザー> --append --groups bridgedeck-capture
+
+M
+  else
+  cat <<M
+
+Done.
+
+1. Add this line to the hosts file of the PC with your browser
+     $ip $name
+2. Open: https://$name:$port/
+   Log in with your PVE account. The certificate is signed by the PVE CA
+   It cannot be opened by IP address (so that the login cookie of PVE itself never reaches Bridgedeck)
+   If you cannot edit hosts: ssh -L $port:localhost:$port root@$ip and open https://localhost:$port/
+3. To allow someone to capture packets:
+     pveum user modify <user> --append --groups bridgedeck-capture
+
+M
+  fi
+  [ -z "$opts" ] || t "外への問い合わせ（パブリック IP、回線の種類、逆引き）は有効です。やめるには $D/bridgedeck.conf の WEB_OPTS を空にしてください" "External queries (public IP, line type, reverse DNS) are on. To turn them off, empty WEB_OPTS in $D/bridgedeck.conf"
+  if pve-firewall status 2>/dev/null | grep 'Status: enabled' >/dev/null; then t "PVE のファイアウォールが有効です。開けないときは、ホストの $port/tcp を許可してください" "The PVE firewall is enabled. If the page does not open, allow $port/tcp on the host"; fi
+}
+
+status() {
+  need_setup
+  local u bad=0 s name port
+  echo "Bridgedeck $($L/bridgedeck-web --version)"
+  for u in bridgedeck-collector.service bridgedeck-web.service bridgedeck-capture.socket bridgedeck-block.service; do
+    s=$(systemctl is-active $u) || true
+    if [ $u = bridgedeck-block.service ] && ! systemctl is-enabled -q $u 2>/dev/null; then s=$(t "使わない設定" "turned off"); elif [ "$s" != active ]; then bad=1; fi
+    printf '  %-30s %s\n' $u "$s"
+  done
+  name=$(head -1 $D/name); port=$(port_of)
+  if reach "$name" "$port"; then echo "  $(t 画面 Page): https://$name:$port/"; else t "  画面: 開けません" "  Page: does not open"; bad=1; fi
+  echo "  $(t 証明書の期限 "Certificate valid until"): $(date -d "$(openssl x509 -in $D/cert.pem -noout -enddate | cut -d= -f2)" +%F)"
+  s=$(find $GEO -name 'dbip-country-lite-*.mmdb' 2>/dev/null | sed 's/.*-lite-\(.*\)\.mmdb/\1/' | tail -1) || true
+  echo "  $(t 国のデータ "Country data"): ${s:-$(t なし none)}"
+  [ $bad = 0 ] || echo "$(t 調べるには "To investigate"): journalctl -u 'bridgedeck*' -n 50"
+  return $bad
+}
+
+cert() {
+  need_setup
+  if [ "${1:-}" = --if-needed ] && openssl x509 -in $D/cert.pem -noout -checkend $((30 * 86400)) >/dev/null && openssl verify -CAfile /etc/pve/pve-root-ca.pem $D/cert.pem >/dev/null 2>&1; then return 0; fi
+  local n; mapfile -t n < $D/name
+  $L/auth-cert.sh "${n[@]}"
+  systemctl try-restart bridgedeck-web.service # 画面は、もう一度ログインが必要になる
+}
+
+block() {
+  need_setup
+  case ${1:-} in
+    enable) systemctl enable -q --now bridgedeck-block.service
+      t "使えるようにしました。止められるのは、グループ bridgedeck-block の人だけです:" "Turned on. Only members of the group bridgedeck-block can block:"
+      echo "  pveum user modify <$(t ユーザー user)> --append --groups bridgedeck-block";;
+    disable) systemctl disable -q --now bridgedeck-block.service; t "やめました。止めていた相手は、すべて通ります" "Turned off. Everything that was blocked can pass again";;
+    list|clear) $L/bridgedeck-block "$1";;
+    *) die "$(t "使えるのは block enable|disable|list|clear です" "Usage: block enable|disable|list|clear")";;
+  esac
+}
+
+uninstall() {
+  local a left
+  if [ "${1:-}" != --yes ]; then
+    [ -t 0 ] || die "$(t "確認を省くには --yes を付けてください" "Add --yes to skip the question")"
+    t "Bridgedeck と、数え続けた記録、キャプチャ、設定、PVE に作ったユーザー・トークン・グループを消します。元に戻せません。" "This removes Bridgedeck, its records, captures and settings, and the user, token and groups it created in PVE. It cannot be undone."
+    read -r -p "$(t "消しますか？ [y/N]" "Remove? [y/N]") " a; [[ $a =~ ^[Yy] ]] || { t "やめました" "Cancelled"; return 0; }
+  fi
+  dpkg --purge bridgedeck
+  left=$(ls -d /etc/bridgedeck /var/lib/bridgedeck* /var/lib/private/bridgedeck* /usr/lib/bridgedeck /etc/systemd/system/bridgedeck* 2>/dev/null; grep -n bridgedeck /etc/pve/user.cfg) || true
+  [ -z "$left" ] || { t "残っているものがあります:" "Some things are left:"; echo "$left"; return 1; }
+  t "消しました。残るのは、systemd の journal の記録だけです" "Removed. Only the entries in the systemd journal remain"
+}
+
+main() {
+  local c=${1:-help}; [ $# = 0 ] || shift
+  case $c in
+    help|-h|--help) usage; return 0;;
+    version|--version) $L/bridgedeck-web --version; return 0;;
+  esac
+  [ "$(id -u)" = 0 ] || die "$(t "root で実行してください" "Run this as root")"
+  umask 022
+  case $c in
+    setup|status|cert|block|uninstall) "$c" "$@";;
+    geo) need_setup; get_geo; systemctl try-restart bridgedeck-web.service;;
+    *) usage >&2; return 2;;
+  esac
+}
+main "$@"; exit $? # 実行中に消されても、続きを読みに行かないように 1 行にする

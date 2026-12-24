@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+# テストと deb の作成。タグ（v0.1.0 など）を打つと、Releases に置く。
+# PVE の上での試験（packaging/test-clean.sh・test-count.sh）は、ここではできない。試験用の PVE で流す
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "assets/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:trixie # PVE 9 と同じ土台。実機でのビルドと道具の版をそろえる
+    timeout-minutes: 15
+    steps:
+      - name: 道具を入れる
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates golang-go clang llvm libbpf-dev libc6-dev esbuild nodejs node-typescript dpkg-dev xz-utils shellcheck file
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: タグと VERSION が同じか
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: シェルの検査
+        run: shellcheck -s bash -S error build.sh deploy/*.sh packaging/bridgedeck packaging/*.sh
+      - name: ビルドとテスト
+        run: ./build.sh test
+      - name: 既知の弱点を調べる（コードから届くものがあれば止める）
+        run: |
+          GOTOOLCHAIN=$(awk '$1=="toolchain"{print $2}' go.mod); export GOTOOLCHAIN CGO_ENABLED=0
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./cmd/...
+      - name: deb を作る
+        run: RELEASE=${{ github.ref_type == 'tag' && '1' || '' }} ./build.sh deb
+      - name: 中身を確かめる
+        run: |
+          mkdir /tmp/x && dpkg-deb -x dist/*.deb /tmp/x
+          cmp /tmp/x/usr/share/doc/bridgedeck/sbom.cdx.json dist/*.cdx.json
+          test "$(/tmp/x/usr/lib/bridgedeck/bridgedeck-web --version)" = "$(dpkg-deb -f dist/*.deb Version)"
+          (cd dist && sha256sum -c ./*.sha256)
+          dpkg-deb -f dist/*.deb Installed-Size; (cd /tmp/x && find . -type f | sort | xargs sha256sum) # ほかで作ったものと比べるため
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # Releases に置くため。ここではリポジトリの中身を動かさない
+      id-token: write # 下の 2 つは、GitHub の証明を付けるため
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: dist
+      # 「このリポジトリの自動ビルドで作った」という証明。非公開のリポジトリでは使えないので、公開のときだけ
+      - name: 証明を付ける
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Releases に置く（下書き）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Bridgedeck $GITHUB_REF_NAME" --notes "試験用の PVE で確かめてから公開する"

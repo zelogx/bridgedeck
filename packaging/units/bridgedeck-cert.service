@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Renew the Bridgedeck certificate if it expires soon
+ConditionPathExists=/etc/bridgedeck/bridgedeck.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bridgedeck cert --if-needed

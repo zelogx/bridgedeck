@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Bridgedeck capture request socket
+PartOf=bridgedeck.service
+
+[Socket]
+ListenStream=/run/bridgedeck-capture.sock
+SocketMode=0660
+SocketGroup=bridgedeck
+RemoveOnStop=yes

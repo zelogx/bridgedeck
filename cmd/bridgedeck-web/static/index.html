@@ -1,0 +1,114 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only / © 2026 Zelogx -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridgedeck</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="login" hidden>
+  <form id="loginform">
+    <h1>Bridgedeck</h1>
+    <p>Proxmox VE のアカウントでログインします</p>
+    <label for="user">ユーザー名</label><input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
+    <label for="password">パスワード</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+    <label for="realm">レルム</label><select id="realm"></select>
+    <div id="coderow" hidden><label for="code">2 要素認証のコード</label><input id="code" name="code" autocomplete="one-time-code" maxlength="64"></div>
+    <p id="loginerr" role="alert"></p>
+    <button id="loginbtn" type="submit">ログイン</button>
+    <select class="lang" aria-label="Language / 言語"><option value="ja" lang="ja">日本語</option><option value="en" lang="en">English</option></select>
+  </form>
+</div>
+<main>
+  <canvas id="stage" role="img" aria-label="ゲストと通信相手の図。同じ内容を通信の一覧でも読めます"></canvas>
+  <header>
+    <h1>Bridgedeck</h1>
+    <span id="node"></span>
+    <span id="status" role="status"></span>
+    <div id="modes" role="group" aria-label="図の種類"><button id="mode-float" type="button">トポロジー</button><button id="mode-deck" type="button">ブリッジ</button><button id="mode-map" type="button">地図</button></div>
+  </header>
+  <footer>
+  <ul id="legend">
+    <li class="guest">ゲスト</li><li class="lan">LAN の相手</li><li class="wan">外部の相手</li>
+  </ul>
+  <ul id="maplegend" hidden><li class="from">外から始まった接続</li><li class="to">その他の外部との通信</li><li class="plain">位置は、IP から推定した国の中心です</li></ul>
+  <small>© 2026 Zelogx</small>
+  </footer>
+  <section id="stats" aria-labelledby="stattitle" hidden>
+    <div class="row"><h2 id="stattitle">キャプチャの統計</h2><button id="statclose" type="button">閉じる</button></div>
+    <p id="statwhat"></p>
+    <div id="statbody"></div>
+  </section>
+</main>
+<aside>
+  <div class="col">
+  <dl>
+    <div class="big"><dt id="totalname">通信量（全体）</dt><dd id="total"></dd></div>
+    <div id="torow" hidden><dt id="toname"></dt><dd id="to"></dd></div>
+    <div id="portrow"><dt hidden>NIC</dt><dd><ul id="ports" aria-label="NIC とつなぎ先、通信量"></ul></dd></div>
+    <div id="allrow" hidden><dt>全体</dt><dd id="all"></dd></div>
+    <div><dt>相手</dt><dd id="peers"></dd></div>
+    <div><dt>その他（ARP、ほかのゲスト宛てなど）</dt><dd id="others"></dd></div>
+  </dl>
+  <section id="blk" aria-live="polite" hidden><h2>ブロック</h2><div id="blkbody"></div></section>
+  <section id="cap" aria-live="polite" hidden><h2>キャプチャ</h2><div id="capbody"></div></section>
+  <div class="head"><h2 id="scope"></h2><button id="clear" type="button" hidden>すべて表示</button></div>
+  <p id="empty"></p>
+  <ol id="list"></ol>
+  </div>
+  <div class="col">
+  <section id="exits" hidden>
+    <h2>インターネットへの出口</h2>
+    <ul id="exitlist"></ul>
+  </section>
+  <section id="in">
+    <div class="row"><h2>外から始まった接続</h2><span id="inbound"></span></div>
+    <div class="seg" role="group" aria-label="期間"><button id="span-day" type="button">24 時間</button><button id="span-week" type="button">7 日</button><button id="span-all" type="button">全期間</button></div>
+    <p id="abroad" hidden></p>
+    <div id="scans" hidden>
+      <h3 id="scantitle"></h3>
+      <ol id="scanlist"></ol>
+      <p>同じ /24（IPv6 は /64）から 10 種類以上のポートを試したもの。別々の利用者が混ざることもあります</p>
+    </div>
+    <div id="detail" hidden>
+      <div id="hours" role="img"></div>
+      <p id="hourmax"></p>
+      <h3 id="kinds"></h3><ol id="ports-in" class="bars"></ol>
+      <p id="pve"></p>
+      <h3>国</h3><ol id="tops" class="bars"></ol>
+      <h3>運営元</h3><ol id="orgs-in" class="bars"></ol>
+      <p id="since"></p>
+    </div>
+    <div id="sourcehead" hidden>
+      <h3 id="recent"></h3>
+      <div class="seg" role="group" aria-label="並び"><button id="sort-count" type="button">回数の多い順</button><button id="sort-recent" type="button">新しい順</button></div>
+      <p id="sortnote">回数は、期間の中だけでなく、数え始めてからの合計です</p>
+    </div>
+    <ol id="inlist"></ol>
+  </section>
+  <section id="dnsbox">
+    <label for="dns"><input id="dns" type="checkbox" role="switch" aria-describedby="dnshelp" disabled>DNS の応答から名前を表示</label>
+    <p id="dnshelp">オンの間だけ、ゲストが受け取った DNS の応答から、名前と IP の対応をメモリに覚えます。オフにすると消えます。ゲストが前に調べて覚えている名前は、次に調べ直すまで出ません。</p>
+    <p id="dnserr" role="alert"></p>
+  </section>
+  <section id="demobox">
+    <label for="demo"><input id="demo" type="checkbox" role="switch" aria-describedby="demohelp">デモ用の表示</label>
+    <p id="demohelp">記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。</p>
+    <p id="demowarn" role="status" hidden></p>
+  </section>
+  <section id="me" hidden>
+    <div class="row"><h2>ログイン中</h2><button id="logout" type="button">ログアウト</button></div>
+    <p id="mename"></p>
+    <details id="audit" hidden><summary>操作の記録</summary><p>web を起動してからの、直近 200 件です。すべての記録は、ホストの journal にあります</p><ol id="auditlist"></ol></details>
+  </section>
+  <select class="lang" aria-label="Language / 言語"><option value="ja" lang="ja">日本語</option><option value="en" lang="en">English</option></select>
+  <p id="about"><span id="version">Bridgedeck</span><a href="https://github.com/zelogx/bridgedeck" target="_blank" rel="noopener noreferrer">ソースコード（AGPL-3.0）</a></p>
+  <p id="credit" hidden><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a><span id="built"></span></p>
+  </div>
+</aside>
+<script src="/app.js"></script>
+</body>
+</html>

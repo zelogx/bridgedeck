@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Check the Bridgedeck certificate every day
+PartOf=bridgedeck.service
+
+[Timer]
+OnCalendar=*-*-* 04:20
+RandomizedDelaySec=30min
+Persistent=no

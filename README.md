@@ -1,0 +1,128 @@
+# Zelogx Bridgedeck
+
+[日本語](README_jp.md)
+
+A live view of the network traffic on Proxmox VE, in your browser. Nothing is installed inside your VMs or containers.
+
+![Bridgedeck showing live traffic between guests, bridges and the Internet](assets/bridges.webp)
+
+| Topology | World map |
+| --- | --- |
+| ![Topology](assets/topology-en.png) | ![World map](assets/map-en.png) |
+
+The screens on this page use made-up data.
+
+- Moving diagrams and a world map of the traffic between guests, the LAN and the Internet
+- Connections that start from outside, and detection of port scans
+- Packet capture of the traffic you pick, with the result explained in plain words
+- Temporary blocking of peers you pick (off by default)
+
+> This is an early version (0.1).
+
+Bridgedeck is most interesting on a host where several VMs and containers are already running. On a fresh Proxmox VE with little traffic, there is not much to see.
+
+## Requirements
+
+- Proxmox VE 9 (tested with 9.0.3 and 9.3.1), a single node
+- In a cluster, it can be installed on one node only
+
+## Install
+
+```bash
+apt install ./bridgedeck_<version>_amd64.deb
+bridgedeck setup
+```
+
+`setup` checks the environment first. If something does not fit, it stops without changing anything.
+
+### Check the download
+
+The files on the Releases page are built by GitHub Actions and carry a signed proof of where they came from. To check it, run this with the [GitHub CLI](https://cli.github.com/) on any PC:
+
+```bash
+gh attestation verify bridgedeck_<version>_amd64.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
+```
+
+It shows that the file was built from this repository and was not changed afterwards. The list of bundled components (SBOM, CycloneDX) is next to the deb, and in `/usr/share/doc/bridgedeck/sbom.cdx.json` after installation.
+
+## Open
+
+Add the line shown at the end of `setup` to the **hosts file of the PC with your browser** (or register the name in your own DNS).
+
+```
+192.0.2.10 bridgedeck-<node>.internal
+```
+
+- Windows: `C:\Windows\System32\drivers\etc\hosts` (open it as administrator)
+- macOS and Linux: `/etc/hosts`
+
+Open `https://bridgedeck-<node>.internal:8787/` and log in with your PVE account. You can choose another name with `bridgedeck setup --name`.
+
+The certificate is signed by the CA of your PVE. On a PC that does not trust this CA, you will see the same kind of warning as for the PVE web interface.
+
+### Why can't I open it by IP address?
+
+**To keep the login cookie of Proxmox VE itself away from Bridgedeck.**
+
+Browser cookies do not distinguish ports. If you use the PVE web interface at `https://192.0.2.10:8006`, your browser would also send the PVE login cookie to `https://192.0.2.10:8787`. If a weakness were ever found in Bridgedeck and someone took it over, they could take over your PVE administrator session as well.
+
+With a name different from the one you use for PVE, the browser does not send the PVE cookie. For the same reason, the host name of the PVE node itself cannot be used, and you log in to Bridgedeck separately.
+
+If you cannot edit the hosts file, SSH forwarding also works:
+
+```bash
+ssh -L 8787:localhost:8787 root@<IP of your PVE>
+```
+
+Then open `https://localhost:8787/`.
+
+## Who can use it
+
+| Action | Condition |
+| --- | --- |
+| View | Permission to see everything in PVE (such as PVEAuditor) |
+| Capture packets | Member of the group `bridgedeck-capture` |
+| Block peers | Member of the group `bridgedeck-block`, after `bridgedeck block enable` |
+
+```bash
+pveum user modify <user> --append --groups bridgedeck-capture
+```
+
+## Language
+
+The page follows your browser's language (English or Japanese). You can change it on the login page and at the bottom of the right column. Commands follow your locale or the language of your PVE datacenter; `bridgedeck --lang en status` sets it explicitly. Logs are in English.
+
+## External queries
+
+By default, Bridgedeck asks external servers for the following. Use `bridgedeck setup --local-only`, or empty `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf`, to turn this off.
+
+- Your own public IP (Cloudflare)
+- Your type of Internet line (STUN servers of Cloudflare and Google)
+- Names of peers by reverse lookup (the DNS server this host uses)
+
+Countries and operators are looked up in local data (DB-IP Lite), so no peer IP is sent out for that. `setup` asks before downloading the data.
+
+## Everyday commands
+
+```bash
+bridgedeck status               # is everything running?
+systemctl stop bridgedeck       # stop everything
+systemctl restart bridgedeck    # after changing /etc/bridgedeck/bridgedeck.conf
+bridgedeck uninstall            # remove everything
+```
+
+`uninstall` removes the services, records and settings, and the user, token and groups created in PVE. What remains are the journal entries, and packages that were installed along with it (such as tcpdump, if you did not have it).
+
+## License
+
+© 2026 Zelogx
+
+- Bridgedeck is licensed under **AGPL-3.0** ([LICENSE](LICENSE)). It is free to use, also in companies. If you distribute a modified version, or let others use it over a network, provide the source including your changes under the same license
+- The eBPF programs (`bpf/`) are available under GPL-2.0 or BSD-2-Clause, at your choice
+- If the AGPL does not work for you (for example, to build it into a product without publishing the source), a **commercial license** will be available. Please contact us at [zelogx.com](https://www.zelogx.com/)
+- The license does not include permission to use the names or logos "Zelogx" and "Bridgedeck"
+- Country and operator data is the Lite version of [DB-IP](https://db-ip.com) (CC BY 4.0). Other components and their licenses are listed in `/usr/share/doc/bridgedeck/copyright` in the package
+
+Bug reports and requests are welcome as issues. Code contributions are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Bridgedeck is not affiliated with or endorsed by Proxmox.

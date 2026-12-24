@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Bridgedeck capture (runs once per request)
+PartOf=bridgedeck.service
+StartLimitIntervalSec=0
+
+[Service]
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=256M
+DynamicUser=yes
+Group=bridgedeck
+EnvironmentFile=/etc/bridgedeck/bridgedeck.conf
+User=bridgedeck-capture
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_PACKET AF_NETLINK
+ExecStart=/usr/lib/bridgedeck/bridgedeck-capture -guests ${GUESTS}

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// © 2026 Zelogx
+// README に載せる画面を作る。使い方: npm i playwright、./build.sh のあと、node tools/screens/shoot.mjs 出力先
+// 動く画面は、画面の時計を少しずつ進めて 1 枚ずつ撮り、ffmpeg で animated WebP にする
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { flows, hello, sources } from "./scene.mjs";
+
+const OUT = process.argv[2] ?? "assets", ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../cmd/bridgedeck-web/static"), FPS = 12;
+const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
+mkdirSync(OUT, { recursive: true });
+const server = createServer((q, r) => {
+  const p = q.url === "/" ? "/index.html" : q.url;
+  try { const b = readFileSync(join(ROOT, p)); r.setHeader("Content-Type", TYPES[extname(p)] ?? "text/plain"); r.end(b); } catch { r.statusCode = 404; r.end(); }
+}).listen(0, "127.0.0.1");
+await new Promise(f => server.once("listening", f));
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+
+// 画面を開き、時計を warm 秒進めて落ち着かせる。step(ms) で先へ進める
+async function open(lang, mode, width, height, warm) {
+  const page = await browser.newPage({ viewport: { width, height }, locale: lang === "ja" ? "ja-JP" : "en-US" });
+  let ws, n = 0, t = 0;
+  page.on("pageerror", e => { throw e; });
+  await page.clock.install();
+  await page.addInitScript(m => localStorage.setItem("bridgedeck.mode", m), mode);
+  await page.route("**/api/session", r => r.fulfill({ json: { user: "admin@pve", capture: true, block: true, login: true } }));
+  await page.route("**/api/inbound*", r => r.fulfill({ json: sources() }));
+  const send = (type, data) => ws.send(JSON.stringify({ schema: "v1", type, node: "pve", ts: Date.now(), data }));
+  await page.routeWebSocket(/\/ws$/, s => { ws = s; for (const m of hello()) send(...m); });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  while (!ws) await new Promise(f => setTimeout(f, 20));
+  const step = async ms => {
+    if (Math.floor(t / 2000) !== Math.floor((t - ms) / 2000) || !t) { send("flows.delta", flows(n++)); await new Promise(f => setTimeout(f, 15)); }
+    t += ms; await page.clock.runFor(ms);
+  };
+  for (let i = 0; i < warm * 10; i++) await step(100);
+  return { page, step };
+}
+
+for (const lang of ["en", "ja"]) {
+  for (const mode of ["float", "deck", "map"]) {
+    const { page } = await open(lang, mode, 1500, 900, 24);
+    await page.screenshot({ path: join(OUT, `${{ float: "topology", deck: "bridges", map: "map" }[mode]}-${lang}.png`) });
+    await page.close();
+  }
+}
+const dir = mkdtempSync(join(tmpdir(), "shoot-")), { page, step } = await open("en", "deck", 1500, 900, 24);
+for (let i = 0; i < 6 * FPS; i++) { await step(1000 / FPS); await page.screenshot({ path: join(dir, `${String(i).padStart(3, "0")}.jpg`), type: "jpeg", quality: 95, clip: { x: 0, y: 0, width: 1160, height: 900 } }); }
+execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-framerate", String(FPS), "-i", join(dir, "%03d.jpg"), "-vf", "scale=1000:-1:flags=lanczos", "-c:v", "libwebp_anim", "-quality", "72", "-compression_level", "5", "-loop", "0", join(OUT, "bridges.webp")]);
+rmSync(dir, { recursive: true });
+await browser.close(); server.close();

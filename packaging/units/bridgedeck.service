@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# © 2026 Zelogx
+[Unit]
+Description=Zelogx Bridgedeck (all services)
+Documentation=file:/usr/share/doc/bridgedeck/README.md
+ConditionPathExists=/etc/bridgedeck/bridgedeck.conf
+Wants=bridgedeck-collector.service bridgedeck-web.service bridgedeck-capture.socket bridgedeck-cert.timer
+
+# Does nothing itself. Stopping it stops everything with PartOf
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+
+[Install]
+WantedBy=multi-user.target
