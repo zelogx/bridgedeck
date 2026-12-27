@@ -49,7 +49,7 @@ func TestFeed(t *testing.T) {
 	next(`"first"`) // 後からつないでも最初に届く
 	_ = s.Send("second", "")
 	next(`"second"`)
-	if err := c.Request(schema.Request{Schema: "v1", Type: "dns_names.set", Data: schema.DNSNames{Enabled: true}}); err != nil {
+	if err := c.Request(schema.Request{Schema: "v1", Type: "dns_names.set", Data: schema.RequestData{Enabled: true}}); err != nil {
 		t.Error(err)
 	}
 	select {

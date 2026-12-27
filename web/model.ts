@@ -9,7 +9,7 @@ export interface Flow {
   vmid: number; nic: string; dir: "out" | "in"; proto: number;
   src: string; dst: string; sport: number; dport: number;
   bytes: number; pkts: number;
-  tcp_flags: { syn: number; synack: number; rst: number };
+  tcp_flags: { syn: number; synack: number; rst: number; zwin?: number };
   conn?: string; // TCP の接続の印。NAT の前後で同じ
 }
 export interface FlowsDelta {
@@ -23,6 +23,8 @@ export interface Port extends Nic { out: number; in: number } // out・in はゲ
 // from はそこから、to はそこへ（bps）
 export interface Amount { from: number; to: number }
 
+const CPU_TTL = 10_000; // CPU の値が届かなくなって、消すまで（ミリ秒）
+
 export type Kind = "guest" | "lan" | "wan" | "cast" | "rest";
 export interface GNode {
   id: string; kind: Kind; label: string; sub: string;
@@ -30,6 +32,20 @@ export interface GNode {
   ip: string; // 相手の IP（まとめた丸では空）
   geo: string; // 運営元と国
 }
+// ゲストが SYN に SYN-ACK を返したことのあるポート。時刻は UNIX 秒、wan は外部の相手に最後に返した時刻（なければ 0）
+export interface ListenPort { port: number; first: number; last: number; wan: number; n: number }
+export interface ListenGuest { vmid: number; ports: ListenPort[] }
+// VM・CT の名前とコアの数、直前の間に使ったコアの数
+export interface Guest { vmid: number; name: string; cpus: number }
+// wait_* は PSI: 直近 10 秒のうち、待たされた時間の割合（%）
+export interface GuestCpu { vmid: number; used: number; wait_cpu?: number; wait_io?: number; wait_mem?: number }
+// ホスト全体の負荷。PSI には、中の VM・CT の待ちも入る
+export interface HostLoad { cpus: number; used: number; mem_total: number; mem_used: number; wait_cpu: number; wait_io: number; wait_mem: number }
+// 待たされているゲストについて、疑うところ。full = ホストの CPU が埋まっている、limit = ホストには空きがある、disk = ほかのゲストもディスクを待っている
+export type Suspect = { kind: "full" | "limit" } | { kind: "disk"; others: number };
+// from が to に ZeroWindow を送った（受信バッファーに空きがないので、送るのを止めてほしい）
+export interface Zero { from: string; to: string; name: string; at: number }
+export const ZERO_TTL = 8_000;
 export interface Name { ip: string; name: string; verified: boolean; source: string }
 // 向きは a → b と b → a。a と b は id の順で決める。
 // Edge の量は NIC の間を流れた分すべて。Service は、ルーターを通り抜けた分（Path）を除いたもの
@@ -104,7 +120,7 @@ const LOOP_GAP = 6_000;    // 出た時刻と戻った時刻の差がこれ以�
 const MAX_SIGHTS = 20_000;
 const RANK: Record<How, number> = { none: 0, guess: 1, conn: 2, same: 3 };
 
-const PROTO: Record<number, string> = { 1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP", 47: "GRE", 50: "ESP", 58: "ICMPv6", 132: "SCTP" };
+const PROTO: Record<number, string> = { 1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP", 47: "GRE", 50: "ESP", 58: "ICMPv6", 88: "EIGRP", 89: "OSPF", 103: "PIM", 112: "VRRP", 132: "SCTP" };
 
 export function isCast(ip: string): boolean {
   if (ip.includes(":")) return ip.startsWith("ff");
@@ -150,10 +166,10 @@ export interface IcmpError { vmid: number; nic: string; dir: string; from: strin
 // 知らせの意味。だれが何をしたかの文の、後ろの部分になる
 export function icmpMeaning(e: { type: number; code: number; v6: boolean }): string {
   if (e.v6) return e.type === 2 ? T("大きすぎて通せないと知らせました") : e.type === 3 ? T("通れるルーターの数（TTL）を使い切ったため捨てました")
-    : ({ 0: T("経路がないため届けられませんでした"), 1: T("管理上の理由で拒否しました"), 4: T("そのポートでは待ち受けていないと断りました") } as Record<number, string>)[e.code] ?? T("届けられませんでした");
+    : ({ 0: T("経路がないため届けられませんでした"), 1: T("管理上の理由で拒否しました（ICMP admin prohibited）"), 4: T("そのポートでは待ち受けていないと断りました（ICMP port unreachable）") } as Record<number, string>)[e.code] ?? T("届けられませんでした");
   if (e.type === 11) return T("通れるルーターの数（TTL）を使い切ったため捨てました");
-  return ({ 0: T("経路がないため届けられませんでした"), 1: T("宛先の機器が見つからず、届けられませんでした"), 2: T("そのプロトコルは使えないと断りました"), 3: T("そのポートでは待ち受けていないと断りました"),
-    4: T("大きすぎて通せないと知らせました"), 9: T("管理上の理由で拒否しました"), 10: T("管理上の理由で拒否しました"), 13: T("管理上の理由で拒否しました") } as Record<number, string>)[e.code] ?? T("届けられませんでした");
+  return ({ 0: T("経路がないため届けられませんでした"), 1: T("宛先の機器が見つからず、届けられませんでした（ICMP host unreachable）"), 2: T("そのプロトコルは使えないと断りました（ICMP protocol unreachable）"), 3: T("そのポートでは待ち受けていないと断りました（ICMP port unreachable）"),
+    4: T("大きすぎて通せないと知らせました"), 9: T("管理上の理由で拒否しました（ICMP admin prohibited）"), 10: T("管理上の理由で拒否しました（ICMP admin prohibited）"), 13: T("管理上の理由で拒否しました（ICMP admin prohibited）") } as Record<number, string>)[e.code] ?? T("届けられませんでした");
 }
 
 // 送信元が使った TTL の初期値は、ふつう 64・128・255 のどれか。そこから途中のルーターの数を見積もる
@@ -211,6 +227,10 @@ export class Model {
   private routers = new Set<string>();       // 中継したのを実際に見たゲスト
   private lan64 = new Set<string>();
 
+  // 画面を開いた後に起動したゲスト → 気づいた時刻
+  readonly arrived = new Map<string, number>();
+  private docked = false; // 最初の一覧は、起動ではなく「もともといたもの」
+
   setNics(nics: Nic[], now: number): void {
     const live = new Set<string>();
     this.ports.clear();
@@ -221,12 +241,71 @@ export class Model {
       const label = `${n.kind === "veth" ? "CT" : "VM"} ${n.vmid}`;
       const old = this.nodes.get(id);
       if (old) old.label = label;
-      else this.nodes.set(id, { id, kind: "guest", label, sub: "", bps: 0, seen: now, ip: "", geo: "" });
+      else {
+        this.nodes.set(id, { id, kind: "guest", label, sub: "", bps: 0, seen: now, ip: "", geo: "" });
+        if (this.docked) this.arrived.set(id, now);
+      }
     }
+    if (nics.length) this.docked = true;
+    for (const [id, at] of this.arrived) if (!live.has(id) || now - at > 60_000) this.arrived.delete(id);
     for (const n of [...this.nodes.values()]) {
       if (n.kind === "guest" && !live.has(n.id)) this.remove(n.id);
     }
     for (const [ip, vmid] of this.addr) if (!live.has(`g${vmid}`)) this.addr.delete(ip);
+  }
+
+  // 名前とコアの数は guests.snapshot、使用量は guests.cpu で届く。NIC より先に届くことも、止まった VM の分が届くこともある
+  private listen: ListenGuest[] = [];
+  setListening(l: ListenGuest[]): void { this.listen = l; }
+  // いま動いているゲストの分だけを、外部に返したものがあるゲストから並べる
+  listening(only: string | null = null): ListenGuest[] {
+    const out = this.listen.filter(g => only ? only === `g${g.vmid}` : this.nodes.has(`g${g.vmid}`)), wan = (g: ListenGuest) => Number(g.ports.some(p => p.wan));
+    return out.sort((a, b) => wan(b) - wan(a) || a.vmid - b.vmid);
+  }
+
+  private guestInfo = new Map<number, Guest>();
+  private cpu = new Map<number, GuestCpu>();
+  private cpuAt = -Infinity;
+  setGuests(l: Guest[]): void { this.guestInfo = new Map(l.map(g => [g.vmid, g])); }
+  setCpu(l: GuestCpu[], now: number): void { this.cpu = new Map(l.map(c => [c.vmid, c])); this.cpuAt = now; }
+  guestName(id: string): string { return id[0] === "g" ? this.guestInfo.get(Number(id.slice(1)))?.name ?? "" : ""; }
+  // 使えるコアに対する割合（0〜1）。コアの数か使用量が分からないときと、値が古いときは undefined
+  load(id: string, now: number): { part: number; cpus: number } | undefined {
+    if (id[0] !== "g" || now - this.cpuAt > CPU_TTL) return;
+    const v = Number(id.slice(1)), cpus = this.guestInfo.get(v)?.cpus ?? 0, used = this.cpu.get(v)?.used;
+    // ホスト側で VM のために働いた分も入るので、100% を少し超えることがある
+    return cpus > 0 && used !== undefined ? { part: Math.min(1, used / cpus), cpus } : undefined;
+  }
+
+  // CPU・ディスク・メモリを待たされている割合（%）。値が古いときは undefined
+  wait(id: string, now: number): { cpu: number; io: number; mem: number; max: number } | undefined {
+    const c = id[0] === "g" && now - this.cpuAt <= CPU_TTL ? this.cpu.get(Number(id.slice(1))) : undefined;
+    if (!c) return;
+    const cpu = c.wait_cpu ?? 0, io = c.wait_io ?? 0, mem = c.wait_mem ?? 0;
+    return { cpu, io, mem, max: Math.max(cpu, io, mem) };
+  }
+
+  private hostLoad?: HostLoad;
+  private hostAt = -Infinity;
+  setHost(l: HostLoad, now: number): void { this.hostLoad = l; this.hostAt = now; }
+  host(now: number): HostLoad | undefined { return now - this.hostAt <= CPU_TTL ? this.hostLoad : undefined; }
+  // ホストの PSI は、ゲストが自分の枠の中で奪い合っているときも上がる。見分けには、ホストの CPU の空きを使う
+  suspect(id: string, now: number): Suspect | undefined {
+    const w = this.wait(id, now), h = this.host(now);
+    if (!w || w.max < 10) return;
+    if (w.cpu === w.max) return h && h.cpus ? { kind: h.used / h.cpus >= 0.9 ? "full" : "limit" } : undefined;
+    if (w.io !== w.max) return;
+    const others = [...this.cpu.values()].filter(c => `g${c.vmid}` !== id && (c.wait_io ?? 0) >= 10).length;
+    return others ? { kind: "disk", others } : undefined;
+  }
+
+  readonly zeros = new Map<string, Zero>();
+  // 並ぶ丸のどこかの間で、いま ZeroWindow が出ているか
+  zero(ids: string[], name: string, now: number): Zero | undefined {
+    for (const z of this.zeros.values()) if (now - z.at <= ZERO_TTL && z.name === name) {
+      const i = ids.indexOf(z.from), j = ids.indexOf(z.to);
+      if (i >= 0 && j >= 0 && Math.abs(i - j) === 1) return z;
+    }
   }
 
   setNames(names: Name[]): void {
@@ -380,11 +459,14 @@ export class Model {
     }
     for (const [k, s] of this.stops) if (now - s.at > SERVICE_TTL) this.stops.delete(k);
 
+    for (const [k, z] of this.zeros) if (now - z.at > ZERO_TTL) this.zeros.delete(k);
+
     const direct: Hop[] = [], passing: { h: Hop; p: Path }[] = [];
     for (const f of flows) {
       const h = this.hop(f, f.bytes * toBps, now);
       if (!h) continue;
       this.edge(h, now);
+      if (f.tcp_flags.zwin) { const name = serviceName(f); this.zeros.set(`${h.from}|${h.to}|${name}`, { from: h.from, to: h.to, name, at: now }); }
       const p = this.through(h, now);
       if (p) passing.push({ h, p }); else direct.push(h);
     }

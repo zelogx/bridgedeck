@@ -74,6 +74,44 @@ func TestWindows(t *testing.T) {
 	}
 }
 
+// 上位に入らなくても、種類が上限を超えていても、PVE の画面を狙ったものは数え落とさない
+func TestPVEPortIsNeverTrimmed(t *testing.T) {
+	x := New(t0)
+	for p := range maxKeys {
+		x.Add([]schema.Flow{in("8.8.8.8", uint16(10000+p), 2)}, false, t0, where)
+	}
+	x.Add([]schema.Flow{in("1.1.1.1", 8006, 1)}, false, t0, where)
+	x.Add([]schema.Flow{in("1.1.1.1", 22, 1)}, false, t0.Add(time.Hour), where) // 前の時間を上位だけにする
+	if n := len(x.st.Hours[0].Ports); n != keepTop+1 {
+		t.Error(n)
+	}
+	for name, w := range x.Snapshot(t0.Add(time.Hour)).Windows {
+		if w.PVE != 1 {
+			t.Error(name, w.PVE)
+		}
+	}
+}
+
+// ゲストが何を返したか（SYN-ACK・RST・何も返さない）を分ける
+func TestReplies(t *testing.T) {
+	x := New(t0)
+	out := func(dst string, fl schema.TCPFlags) schema.Flow {
+		return schema.Flow{Dir: "out", Proto: 6, Src: "10.0.0.1", Dst: dst, Flags: fl}
+	}
+	x.Add([]schema.Flow{in("8.8.8.8", 22, 1), in("1.1.1.1", 23, 1), in("9.9.9.9", 24, 1),
+		out("8.8.8.8", schema.TCPFlags{SYNACK: 1, RST: 1}), out("1.1.1.1", schema.TCPFlags{RST: 1}), out("7.7.7.7", schema.TCPFlags{RST: 1})}, false, t0, where)
+	want := map[string][2]uint64{"8.8.8.8": {1, 0}, "1.1.1.1": {0, 1}, "9.9.9.9": {0, 0}}
+	l := recent(x, t0)
+	if len(l) != len(want) {
+		t.Fatal(l)
+	}
+	for _, s := range l {
+		if w := want[s.IP]; s.Answered != w[0] || s.Reset != w[1] {
+			t.Error(s.IP, s.Answered, s.Reset)
+		}
+	}
+}
+
 func TestSaveLoad(t *testing.T) {
 	dir := t.TempDir()
 	x, err := Load(dir, t0)
@@ -120,7 +158,7 @@ func TestLimits(t *testing.T) {
 	if w.Syn != maxSources+11 || w.Sources > maxSources || !w.More {
 		t.Errorf("%d %d %v", w.Syn, w.Sources, w.More)
 	}
-	if n := len(x.st.Hours[0].Ports); n != keepTop {
+	if n := len(x.st.Hours[0].Ports); n != keepTop+1 { // 上位と、必ず残す 8006
 		t.Error(n)
 	}
 	b, _ := x.Encode()

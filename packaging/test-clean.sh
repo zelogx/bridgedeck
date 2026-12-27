@@ -2,19 +2,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # © 2026 Zelogx
 # まっさらな PVE に入れて、消して、何も残らないことを確かめる（root で実行。試験用の PVE だけで使う）
-# 使い方: test-clean.sh bridgedeck_….deb [setup に渡す指定…]
+# 使い方: test-clean.sh bridgedeck_….deb [setup に渡す指定…]。SINK_IP=空いている IP/長さ を付けると、受け皿の CT も試す
 set -uo pipefail
 DEB=$(realpath "$1"); shift; T=$(mktemp -d /tmp/bdclean.XXXX) || exit 1; NG=0
 ok() { echo "OK  $1"; }; ng() { echo "NG  $1"; NG=1; }
 t() { local n=$1; shift; if "$@" >"$T/out" 2>&1; then ok "$n"; else ng "$n"; tail -5 "$T/out"; fi; }
 if [ -e /etc/bridgedeck ] || dpkg -s bridgedeck >/dev/null 2>&1; then echo "Bridgedeck がもう入っています"; exit 1; fi
 
-# 入れたもの以外でも変わりうるもの（ログ、時計で書かれるもの、dpkg と PVE の内部の記録）は除く
-SKIP='^(/var/(log|cache|tmp|backups)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync))|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache)'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
+# 入れたもの以外でも変わりうるもの（ログ、時計で書かれるもの、dpkg と PVE の内部の記録、CT を作ると LVM が自分で書く履歴）は除く
+SKIP='^(/var/(log|cache|tmp|backups)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync))|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache|/etc/lvm/(archive|backup))'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
 snap() {
   echo "[ファイル]"
   find /etc /usr /var /opt /root /home /run/systemd/system -xdev \( -type f -printf '%p %m %u %g %s\n' -o -type l -printf '%p -> %l\n' -o -type d -printf '%p %m %u %g\n' \) 2>/dev/null | grep -vE "$SKIP" | sort
   echo "[PVE]"; grep . /etc/pve/user.cfg | sed 's/:*$//' | sort; cut -d: -f1 /etc/pve/priv/shadow.cfg 2>/dev/null; cut -d' ' -f1 /etc/pve/priv/token.cfg 2>/dev/null
+  echo "[ゲスト]"; pct list | awk 'NR>1{print $1}'; qm list | awk 'NR>1{print $1}'
   echo "[ユーザー]"; cut -d: -f1 /etc/passwd /etc/group
   echo "[ユニット]"; systemctl list-unit-files --no-legend | awk '{print $1,$2}' | sort
   echo "[ネットワーク]"; nft list tables 2>/dev/null; ip -br link | awk '{print $1}' | sort
@@ -55,6 +56,14 @@ t "証明書を作り直す" bridgedeck cert; sleep 3
 t "作り直した後も開ける" bridgedeck status
 t "同じ版を入れ直す" apt-get install -y --reinstall "$DEB"; sleep 4
 t "入れ直した後も動く" bridgedeck status
+if [ -n "${SINK_IP:-}" ]; then
+  t "受け皿: 使われている IP は断る" refuse bridgedeck sink create --yes --ip "$(ip -4 route show default | sed -n 's/.*via \([0-9.]*\).*/\1/p' | head -1)/24"
+  t "受け皿: LAN の外の IP は断る" refuse bridgedeck sink create --yes --ip 8.8.8.8/24
+  t "受け皿を作る" bridgedeck sink create --yes --ip "$SINK_IP"
+  t "受け皿: status" bridgedeck sink status
+  t "受け皿: 2 つ目は断る" refuse bridgedeck sink create --yes --ip "$SINK_IP"
+  t "受け皿: NIC に取り付いている" counting
+fi
 t uninstall bridgedeck uninstall --yes; sleep 2
 snap > "$T/after"
 if diff "$T/before" "$T/after" > "$T/diff"; then ok "入れる前と同じ（$(wc -l < "$T/before") 項目）"; else ng "差が残っている"; head -40 "$T/diff"; fi

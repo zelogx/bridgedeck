@@ -23,6 +23,7 @@ import (
 
 	"github.com/zelogx/bridgedeck/internal/auth"
 	"github.com/zelogx/bridgedeck/internal/block"
+	"github.com/zelogx/bridgedeck/internal/record"
 	"github.com/zelogx/bridgedeck/internal/schema"
 	"github.com/zelogx/bridgedeck/internal/tally"
 )
@@ -104,7 +105,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), auth: auth.New(b)}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), auth: auth.New(b)}
 	h.auth.OnRole = h.roleChanged
 	if h.captures, err = newCaptures(filepath.Join(dir, "none.sock"), filepath.Join(dir, "x"), func([]byte) {}); err != nil {
 		t.Fatal(err)

@@ -3,9 +3,23 @@
 # setup と、動いている間に作ったものを消す。uninstall・setup の失敗・dpkg --purge で同じものを使う。
 # /etc/bridgedeck/created がなければ何もしない（ほかの方法で入れたものを消さないため）。
 # 消す場所は、変数を使わずにすべて書く（書き間違いや空の変数で、ほかのものを消さないため）
+
+# 受け皿の CT が、Bridgedeck の作ったものか。番号が同じでも、目印が違えば触らない
+bd_sink_ours() { [[ $1 =~ ^[1-9][0-9]+$ ]] && [[ $2 =~ ^bridgedeck-sink-[0-9a-f]{16}$ ]] && pct config "$1" 2>/dev/null | grep -F -- "$2" >/dev/null; }
+bd_sink_destroy() {
+  local id mark f=/etc/bridgedeck/sink
+  [ -f "$f" ] || return 0
+  read -r id mark _ < "$f" || true
+  if bd_sink_ours "$id" "$mark"; then
+    pct stop "$id" >/dev/null 2>&1 || true
+    if ! pct destroy "$id" >/dev/null; then t "CT $id を消せませんでした。後で消してください: pct destroy $id" "Could not remove CT $id. Remove it later: pct destroy $id" >&2; return 1; fi
+  fi
+  rm -f /etc/bridgedeck/sink
+}
 bd_cleanup() {
   local x left=0 made=/etc/bridgedeck/created
   [ -f "$made" ] || return 0
+  bd_sink_destroy || true
   if grep -qx 'user:bridgedeck@pve' "$made"; then
     pveum acl delete / --roles PVEAuditor --tokens 'bridgedeck@pve!web' >/dev/null 2>&1 || true
     pveum acl delete / --roles PVEAuditor --users bridgedeck@pve >/dev/null 2>&1 || true

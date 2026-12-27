@@ -39,6 +39,15 @@ func TestBridge(t *testing.T) {
 	}
 }
 
+// ホストから分からないつなぎ先だけに、教わった名前を当てる
+func TestName(t *testing.T) {
+	l := []NIC{{Name: "tap101i0", Bridge: "vmbr0"}, {Name: "tap101i1"}, {Name: "tap101i2"}, {Name: "tap101i3"}}
+	Name(l, map[string]string{"tap101i0": "vmbr9", "tap101i1": "vmbr8", "tap101i2": "<b>x</b>"})
+	if l[0].Bridge != "vmbr0" || l[1].Bridge != "vmbr8" || !l[1].Named || l[0].Named || l[2].Bridge != "" || l[3].Bridge != "" {
+		t.Errorf("%+v", l)
+	}
+}
+
 func TestParseGuests(t *testing.T) {
 	if m, err := ParseGuests("all"); m != nil || err != nil {
 		t.Error(m, err)

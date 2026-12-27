@@ -10,6 +10,12 @@ const PORTS: Record<string, string> = {
   5060: "SIP", 5432: "PostgreSQL", 5555: T("Android のデバッグ"), 5900: "VNC", 6379: "Redis", 7547: T("ルーターの管理"), 8006: "Proxmox VE", 8080: "HTTP", 8443: "HTTPS",
   8728: "MikroTik", 9121: T("Redis の監視"), 9200: "Elasticsearch", 10250: "Kubernetes", 11211: "memcached", 27017: "MongoDB",
 };
+// 仕組みを支える通信の名前。一覧の「UDP 5405」などに添える
+const INFRA: Record<string, string> = {
+  "UDP 5405": "corosync", "TCP 179": "BGP", "UDP 3784": "BFD", "UDP 4789": "VXLAN", "UDP 6081": "Geneve", "UDP 51820": "WireGuard",
+  "UDP 500": "IKE", "UDP 4500": "IPsec NAT-T", "UDP 2152": "GTP-U", "UDP 2123": "GTP-C", "UDP 8805": "PFCP",
+};
+export const infraName = (service: string) => INFRA[service] ?? "";
 export const portName = (p: string) => PORTS[p] ?? "";
 
 const RESEARCH = /censys|modat|shadowserver|onyphe|driftnet|rapid7|binaryedge|shodan/i;

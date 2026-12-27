@@ -34,7 +34,8 @@ struct l4_info {
 	__u32 seq;     /* SYN のときだけ */
 	__u32 l3;      /* L3 ヘッダーの始まり */
 	__u8 tcp_flags;
-	__u8 pad[3];
+	__u8 win0; /* TCP のウィンドウが 0（受信バッファーに空きがない） */
+	__u8 pad[2];
 };
 
 /* VLAN タグ（2 段まで）を飛ばし、L3 の種類を返す */
@@ -66,11 +67,12 @@ static __always_inline void parse_l4(struct __sk_buff *skb, __u32 off,
 		l4->hdr_len = off + 8;
 		return;
 	}
-	__u8 b[2];
-	if (bpf_skb_load_bytes(skb, off + 12, b, 2) < 0)
+	__u8 b[4];
+	if (bpf_skb_load_bytes(skb, off + 12, b, 4) < 0)
 		return;
 	l4->hdr_len = off + (b[0] >> 4) * 4;
 	l4->tcp_flags = b[1];
+	l4->win0 = (b[2] | b[3]) == 0;
 	if (b[1] & TCP_SYN)
 		bpf_skb_load_bytes(skb, off + 4, &l4->seq, 4);
 }

@@ -28,6 +28,7 @@ const (
 	maxKeys    = 5000     // 1 時間に覚えるポート・運営元の種類
 	maxPorts   = 20       // 送信元ごとに覚えるポート
 	maxFile    = 64 << 20 // 読み込むファイル（展開後）の上限
+	pvePort    = "8006"   // PVE の画面。種類が上限を超えても、上位でなくても、必ず数える
 	fileName   = "inbound.json.gz"
 )
 
@@ -50,7 +51,8 @@ type source struct {
 	Country  string         `json:"c,omitempty"`
 	Org      string         `json:"o,omitempty"`
 	Syn      uint64         `json:"s"`
-	Answered uint64         `json:"a,omitempty"`
+	Answered uint64         `json:"a,omitempty"` // 返した SYN-ACK
+	Reset    uint64         `json:"r,omitempty"` // SYN-ACK なしで返した RST
 	First    int64          `json:"f"`
 	Last     int64          `json:"l"`
 	Ports    []uint16       `json:"p"` // 新しい順
@@ -143,6 +145,12 @@ func (t *Tally) outside(a netip.Addr) bool {
 	return true
 }
 
+// Outside は、外部の相手の IP か。
+func (t *Tally) Outside(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err == nil && t.outside(a)
+}
+
 // Add は、1 回分の flows.delta を数える。
 func (t *Tally) Add(flows []schema.Flow, truncated bool, now time.Time, locate func(string) schema.Geo) {
 	for _, f := range flows {
@@ -157,6 +165,11 @@ func (t *Tally) Add(flows []schema.Flow, truncated bool, now time.Time, locate f
 		case f.Dir == "out" && f.Flags.SYNACK > 0:
 			if a, err := netip.ParseAddr(f.Dst); err == nil && t.st.Sources[a] != nil {
 				t.st.Sources[a].Answered += uint64(f.Flags.SYNACK)
+				t.dirty, t.change = true, t.change+1
+			}
+		case f.Dir == "out" && f.Flags.RST > 0:
+			if a, err := netip.ParseAddr(f.Dst); err == nil && t.st.Sources[a] != nil {
+				t.st.Sources[a].Reset += uint64(f.Flags.RST)
 				t.dirty, t.change = true, t.change+1
 			}
 		}
@@ -197,7 +210,7 @@ func (t *Tally) syn(a netip.Addr, f schema.Flow, now time.Time, locate func(stri
 }
 
 func add(c counts, k string, n uint64) {
-	if _, ok := c[k]; ok || len(c) < maxKeys {
+	if _, ok := c[k]; ok || len(c) < maxKeys || k == pvePort {
 		c[k] += n
 	}
 }
@@ -222,7 +235,11 @@ func (t *Tally) hour(now time.Time) *hour {
 		if last.T >= at { // 時計が戻ったときも、最後の時間に足す
 			return last
 		}
+		pve := last.Ports[pvePort]
 		last.Ports, last.Orgs = last.Ports.top(keepTop), last.Orgs.top(keepTop)
+		if pve > 0 {
+			last.Ports[pvePort] = pve
+		}
 	}
 	h := &hour{T: at, sums: newSums()}
 	t.st.Hours = append(t.st.Hours, h)
@@ -302,7 +319,7 @@ func (t *Tally) Snapshot(now time.Time) schema.Inbound {
 		}
 		w.PortKinds = len(s.Ports)
 		w.Ports, w.Orgs = head(s.Ports.sorted(), 12), head(s.Orgs.sorted(), 12)
-		if v, ok := s.Ports["8006"]; ok {
+		if v, ok := s.Ports[pvePort]; ok {
 			w.PVE = v
 		}
 		w.ScanNets, w.Scans = t.scans(from)
@@ -327,7 +344,7 @@ func (t *Tally) List(now time.Time, span string, country *string, top bool, n in
 		if x.Last < from || country != nil && *country != x.Country {
 			continue
 		}
-		out.Sources = append(out.Sources, schema.InSource{IP: a.String(), Country: x.Country, Org: x.Org, Syn: x.Syn, Answered: x.Answered, First: x.First, Last: x.Last, Ports: x.Ports, VMID: x.VMID, Scan: t.scanning(a), Packet: x.Packet})
+		out.Sources = append(out.Sources, schema.InSource{IP: a.String(), Country: x.Country, Org: x.Org, Syn: x.Syn, Answered: x.Answered, Reset: x.Reset, First: x.First, Last: x.Last, Ports: x.Ports, VMID: x.VMID, Scan: t.scanning(a), Packet: x.Packet})
 	}
 	sort.Slice(out.Sources, func(i, j int) bool {
 		a, b := out.Sources[i], out.Sources[j]

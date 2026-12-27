@@ -93,7 +93,7 @@ function form(c: NonNullable<typeof choosing>): HTMLElement[] {
   out.push(radios(T("期限"), "blkuntil", TIMES, opt.seconds, v => { opt.seconds = v; }));
   if (preview) {
     out.push(el("p", "", preview.sources ? T`この範囲からは、これまでに ${count(preview.sources)} の IP から ${count(preview.syn)} 回来ています。` : T("この範囲から来た記録はありません。")));
-    if (preview.answered) out.push(el("p", "bad", T`そのうち ${count(preview.answered)} の IP には、ゲストが応答していました。使っている人がいるかもしれません。`));
+    if (preview.answered) out.push(el("p", "bad", T`そのうち ${count(preview.answered)} の IP には、ゲストが SYN-ACK を返していました。使っている人がいるかもしれません。`));
   }
   out.push(el("p", "what", T("止めるのは、相手から始まる TCP の接続だけです。つながっている通信と、ゲストから始める通信は止まりません。")));
   const go = button(T`${guest(opt.vmid)} への接続を止める`, async () => {

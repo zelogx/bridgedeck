@@ -37,6 +37,7 @@ type rawKey struct {
 type rawVal struct {
 	Bytes, Pkts           uint64
 	SYN, SYNACK, RST, ISN uint32
+	ZeroWin, Pad          uint32
 }
 type macKey struct {
 	Ifindex uint32
@@ -164,7 +165,7 @@ func (c *Collector) Sync(want []nic.NIC, log func(string, nic.NIC, error)) {
 func (c *Collector) NICs() []schema.NIC {
 	out := []schema.NIC{}
 	for _, a := range c.attached {
-		out = append(out, schema.NIC{VMID: a.nic.VMID, NIC: a.nic.Net, Name: a.nic.Name, Kind: a.nic.Kind, Bridge: a.nic.Bridge, Firewall: a.nic.Firewall})
+		out = append(out, schema.NIC{VMID: a.nic.VMID, NIC: a.nic.Net, Name: a.nic.Name, Kind: a.nic.Kind, Bridge: a.nic.Bridge, Firewall: a.nic.Firewall, Named: a.nic.Named})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -298,7 +299,7 @@ func (c *Collector) diff(cur map[rawKey]rawVal, complete bool) (map[rawKey]rawVa
 			continue
 		}
 		p := s.val
-		out[k] = rawVal{v.Bytes - p.Bytes, v.Pkts - p.Pkts, v.SYN - p.SYN, v.SYNACK - p.SYNACK, v.RST - p.RST, v.ISN}
+		out[k] = rawVal{v.Bytes - p.Bytes, v.Pkts - p.Pkts, v.SYN - p.SYN, v.SYNACK - p.SYNACK, v.RST - p.RST, v.ISN, v.ZeroWin - p.ZeroWin, 0}
 		s.val, s.idle = v, 0
 	}
 	if complete {
@@ -372,7 +373,7 @@ func (k rawKey) flow(n nic.NIC, v rawVal) schema.Flow {
 		Src: address(k.Src, k.Family), Dst: address(k.Dst, k.Family), Conn: conn(v.ISN),
 		Sport: binary.BigEndian.Uint16(k.Sport[:]), Dport: binary.BigEndian.Uint16(k.Dport[:]),
 		Bytes: v.Bytes, Pkts: v.Pkts,
-		Flags: schema.TCPFlags{SYN: v.SYN, SYNACK: v.SYNACK, RST: v.RST},
+		Flags: schema.TCPFlags{SYN: v.SYN, SYNACK: v.SYNACK, RST: v.RST, ZeroWin: v.ZeroWin},
 	}
 }
 

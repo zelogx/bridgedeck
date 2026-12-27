@@ -26,6 +26,7 @@ type NIC struct {
 
 	Bridge   string // つながっている先のブリッジや VNet。分からなければ空
 	Firewall bool   // PVE の FW 用のブリッジ（fwbr）を通る
+	Named    bool   // Bridge は、ホストで調べたものではなく、教わったもの
 }
 
 // どちらも、ホスト側の ingress がゲストの送信、egress がゲストの受信。
@@ -89,11 +90,30 @@ func master(name string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Base(to)
+	if b := filepath.Base(to); b != ovs {
+		return b
+	}
+	return ""
+}
+
+// Open vSwitch では、どのブリッジにつないでも、カーネルからはこの名前に見える。
+// 本当の名前はホストの特権なしでは分からないので、空にして、Name で当てる。
+const ovs = "ovs-system"
+
+var bridgeName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$`)
+
+// Name は、つなぎ先が分からない NIC に、外から教わった名前を当てる。形のおかしい名前は使わない。
+func Name(l []NIC, names map[string]string) {
+	for i, n := range l {
+		if b := names[n.Name]; n.Bridge == "" && bridgeName.MatchString(b) {
+			l[i].Bridge, l[i].Named = b, true
+		}
+	}
 }
 
 // bridge は、つながっている先を返す。FW が有効な NIC は、
 // tap → fwbr<vmid>i<n> → fwpr<vmid>p<n> → 本来のブリッジ、とつながるので、先までたどる。
+// Open vSwitch では fwpr がないので、空になる。
 func bridge(n NIC, master func(string) string) (string, bool) {
 	br := master(n.Name)
 	id := strings.TrimPrefix(n.Net, "net")

@@ -14,7 +14,7 @@ export const EN: Record<string, Entry> = {
   "閉じる": "Close", "やめる": "Cancel", "消す": "Delete", "止める": "Stop", "すべて": "all", "なし": "none", "できませんでした": "That did not work", "Bridgedeck につながりません": "Cannot reach Bridgedeck",
 
   // 図
-  "ゲスト": "Guest", "LAN の相手": "LAN peer", "外部の相手": "External peer", "インターネット": "Internet", "このホスト": "This host", "一斉送信": "Broadcast", "ほかの相手": "Other peers", "途中のルーター": "Router in between",
+  "ゲスト（大きさは CPU 使用率）": "Guest (size: CPU usage)", "LAN の相手": "LAN peer", "外部の相手": "External peer", "インターネット": "Internet", "このホスト": "This host", "一斉送信": "Broadcast", "ほかの相手": "Other peers", "途中のルーター": "Router in between",
   "自分のパブリック IP{0}": "Your public IP{0}", "{0} の出口": "{0} exit", "（FW）": " (FW)", "戻りが見えない": "No return seen", "出口が見えない": "No exit seen", "{0} 件を止めています": "Blocking {0}", "{0} 断片": "{0} fragment",
   "国が不明": "Unknown country", "国のデータがありません": "No country data", "外から始まった接続は、まだありません": "No inbound connections yet", "{0}  {1} 回": "{0}  {1}×",
   "トポロジー": "Topology", "ブリッジ": "Bridges", "地図": "Map", "図の種類": "Type of view", "位置は、IP から推定した国の中心です": "Positions are country centers estimated from IPs",
@@ -23,8 +23,8 @@ export const EN: Record<string, Entry> = {
   // ICMP
   "{0} が、{1} {2} 宛てを、{3}": "{0} reported on {1} {2}: {3}", "自分への": "itself,", "{0} の": "{0}",
   "大きすぎて通せないと知らせました": "too big to pass", "通れるルーターの数（TTL）を使い切ったため捨てました": "dropped, TTL ran out", "経路がないため届けられませんでした": "not delivered, no route",
-  "管理上の理由で拒否しました": "rejected by policy", "そのポートでは待ち受けていないと断りました": "refused, nothing listens on that port", "届けられませんでした": "not delivered",
-  "宛先の機器が見つからず、届けられませんでした": "not delivered, host not found", "そのプロトコルは使えないと断りました": "refused, protocol not supported",
+  "管理上の理由で拒否しました（ICMP admin prohibited）": "rejected by policy (ICMP admin prohibited)", "そのポートでは待ち受けていないと断りました（ICMP port unreachable）": "nothing listens on that port (ICMP port unreachable)", "届けられませんでした": "not delivered",
+  "宛先の機器が見つからず、届けられませんでした（ICMP host unreachable）": "not delivered, host not found (ICMP host unreachable)", "そのプロトコルは使えないと断りました（ICMP protocol unreachable）": "protocol not supported (ICMP protocol unreachable)",
 
   // ポートと運営元
   "S7（制御機器）": "S7 (industrial)", "Modbus（制御機器）": "Modbus (industrial)", "Web（開発用）": "Web (dev)", "プロキシ": "Proxy", "Android のデバッグ": "Android debug", "ルーターの管理": "Router management", "Redis の監視": "Redis monitoring",
@@ -44,7 +44,21 @@ export const EN: Record<string, Entry> = {
   "切り替えられませんでした。collector が動いているか確かめてください": "Could not switch. Check that the collector is running", "ログアウトしました。続けるには、もう一度ログインしてください": "You have been logged out. Please log in again to continue",
 
   // 出口
-  "インターネットへの出口": "Internet exits", "パブリック IP": "Public IP", "ゲートウェイ": "Gateway", "ホストの IP": "Host IP", "起動時に指定": "set at startup", "最近は確かめられていません": "not verified recently",
+  "設定": "Settings", "この画面だけに効くもの": "Only for this browser", "見ている全員に効くもの": "For everyone who is viewing", "表示の言語": "Language", "DNS の名前": "DNS names", "自分の IP は非表示": "Your IP is hidden", "自分の IP が写るかもしれません": "Your IP may still be visible",
+  "インターネットへの出口": "Internet exits", "{0} か所": "{0}", "パブリック IP": "Public IP", "ゲートウェイ": "Gateway", "ホストの IP": "Host IP", "起動時に指定": "set at startup", "最近は確かめられていません": "not verified recently",
+  "CPU {0}（{1} コア）": (p, n) => `CPU ${p} (${s(n, "core")})`,
+  "待ち（PSI）": "Waiting (PSI)", "待ち: CPU {0}%、ディスク {1}%、メモリ {2}%": "Waiting: CPU {0}%, disk {1}%, memory {2}%",
+  "{0} が ZeroWindow を送りました。{1} の受信バッファーに空きがなく、{2} に送るのを止めるよう伝えています": "{0} sent ZeroWindow. The receive buffer of {1} is full, and it is telling {2} to stop sending",
+  "ホスト（{0} コア）": n => `Host (${s(n, "core")})`, "メモリ {0}": "memory {0}", "ディスク {0}": "disk {0}",
+  "直近 10 秒のうち、CPU・ディスク・メモリを待たされた処理があった時間の割合です。中の VM・CT の待ちも入ります": "Share of the last 10 seconds in which something had to wait for CPU, disk or memory. Includes the waiting of the VMs and CTs on this host",
+  "→ ホスト全体の CPU が埋まっています": "→ The CPU of the whole host is full", "→ ホストの CPU には空きがあります。コア数か上限の不足かもしれません": "→ The host has free CPU. This guest may need more cores or a higher limit",
+  "→ ほかの {0} 台もディスクを待っています。ホストのディスクの混雑かもしれません": n => `→ ${s(n, "other guest")} also waiting for disk. The disk of the host may be busy`,
+  "起動しました": "started", "{0} が止まりました": "{0} stopped",
+  "待ち受けているポート": "Listening ports", "まだありません。ゲストが接続を受け入れると出ます": "None yet. They appear when a guest accepts a connection",
+  "SYN に SYN-ACK を返した TCP のポートです。スキャンはしていないので、使われていないポートは出ません。オレンジ色は、外部の相手にも返したもの": "TCP ports that answered SYN with SYN-ACK. Nothing is scanned, so unused ports do not appear. Orange: also answered peers on the internet",
+  "{0}: {1} ポート": (g, n) => `${g}: ${s(n, "port")}`, "{0} 台、{1} ポート": (g, n) => `${s(g, "guest")}, ${s(n, "port")}`, "外部 {0}": "internet {0}",
+  "ほか {0} 台は、丸を選ぶと出ます": a => `${a} more: select a circle to see its ports`, "ほか {0}": "{0} more",
+  "CT・VM が SYN-ACK を返した回数: {0}": "SYN-ACK sent: {0}", "最後: {0}": "Last: {0}", "外部の相手に最後に返した: {0}": "Last sent to the internet: {0}", "外部の相手には、まだ返していない": "Never sent to the internet",
   "回線種別（想定）: {0}": "Connection type (estimated): {0}", "使えるポート（{0}）": "Usable ports ({0})",
 
   // 外から始まった接続
@@ -57,7 +71,7 @@ export const EN: Record<string, Entry> = {
   "Proxmox VE の画面（8006）を狙ったもの: {0} 回": "Aimed at the Proxmox VE web interface (8006): {0}×", "Proxmox VE の画面（8006）を狙ったものは、まだありません": "Nothing has aimed at the Proxmox VE web interface (8006) yet",
   "国": "Countries", "運営元": "Operators", "{0} から数えています。{1}目印は、番号や名前からの推定です": "Counting since {0}. {1}Labels are guesses based on port numbers and names", "通信が多く、数えきれなかった時間があります。": "Some hours had too much traffic to count fully. ",
   "相手の一覧（{0} 件のうち {1} 件）": "Peers ({1} of {0})", "回数の多い順": "Most connections", "新しい順": "Newest", "回数は、期間の中だけでなく、数え始めてからの合計です": "Counts are totals since counting began, not only for this period",
-  "が応答": "answered", "は応答せず": "did not answer",
+  "接続を受け入れた": "accepted the connection", "接続を断った": "refused the connection", "返信なし（DROP など）": "no reply (e.g. DROP)", "何も返していない。ファイアウォールが捨てた（DROP）か、ゲストが止まっている": "nothing was sent back. A firewall dropped it, or the guest is not running",
 
   // SYN の特徴
   "この相手の SYN の特徴は、まだ記録していません。次に来たときに記録します。": "No SYN details recorded for this peer yet. They will be recorded next time it connects.",
@@ -79,24 +93,24 @@ export const EN: Record<string, Entry> = {
   "この間、当てはまるパケットはありませんでした": "No matching packets in this time", "目立った問題は見つかりませんでした": "No obvious problems found",
   "{0} など {1} の相手": "{1} peers including {0}", "{0} 回{1}": "{0}×{1}", "、{0}{1}": ", {0}{1}", "{0}です。": "{0}. ", "一番多いのは {0}です。": "Most: {0}. ",
   "{0} パケットを取りこぼしました": a => `${s(a, "packet")} missed`, "通信が多く、キャプチャが追いつかなかったようです。下の数字、とくに再送は目安として見てください。": "The capture could not keep up with the traffic. Treat the numbers below, especially retransmissions, as rough.",
-  "{0} が返事をしませんでした（{1}）": "{0} did not reply ({1})", "{0} から返事がありませんでした（{1}）": "No reply from {0} ({1})",
-  "接続の要求は {0} の NIC まで届いています。{1} の中のファイアウォールが黙って捨てた（drop）か、{2} が応答できない状態と考えられます。": "The connection requests reached the NIC of {0}. Probably a firewall inside {1} dropped them silently, or {2} cannot respond.",
-  "接続の要求は、このゲストから出ています。相手側か途中（PVE の FW を含む）で黙って捨てられた（drop）か、相手が止まっていると考えられます。": "The connection requests left this guest. Probably they were dropped silently at the peer or on the way (including the PVE firewall), or the peer is down.",
-  "{0} が RST を返して断りました（{1}）": "{0} refused with RST ({1})", "{0} から RST が返り、断られました（{1}）": "Refused by {0} with RST ({1})",
-  "{0} の中で、そのポートを待ち受けているものがないか、{1} の中のファイアウォールが拒否したと考えられます。": "Probably nothing listens on that port in {0}, or a firewall inside {1} rejected it.",
-  "相手がそのポートで待ち受けていないか、相手側や途中のファイアウォールが、拒否として RST を返したと考えられます。": "Probably the peer does not listen on that port, or a firewall at the peer or on the way rejected it with RST.",
-  "「届けられない」という知らせ（ICMP）が {0} 回ありました": a => `${s(a, "ICMP \"unreachable\" message")}`, "経路がないか、ポートが閉じているか、途中のファイアウォールが拒否を返していると考えられます。": "Probably there is no route, the port is closed, or a firewall on the way rejects it.",
+  "{0} が SYN に何も返しませんでした（{1}）": "{0} sent nothing back to SYN ({1})", "{0} から SYN への返信がありませんでした（{1}）": "No reply to SYN from {0} ({1})",
+  "SYN は {0} の NIC まで届いています。{1} の中のファイアウォールが捨てた（DROP）か、{2} が返せない状態と考えられます。": "The SYN packets reached the NIC of {0}. Probably a firewall inside {1} dropped them (DROP), or {2} is unable to reply.",
+  "SYN は、このゲストから出ています。相手側か途中（PVE の FW を含む）で捨てられた（DROP）か、相手が止まっていると考えられます。": "The SYN packets left this guest. Probably they were dropped (DROP) at the peer or on the way (including the PVE firewall), or the peer is down.",
+  "{0} が SYN に RST を返しました（{1}）": "{0} answered SYN with RST ({1})", "{0} から SYN に RST が返りました（{1}）": "Got RST to SYN from {0} ({1})",
+  "{0} の中で、そのポートを待ち受けているものがないか、{1} の中のファイアウォールが拒否した（REJECT）と考えられます。": "Probably nothing inside {0} listens on that port, or a firewall inside {1} rejected it (REJECT).",
+  "相手がそのポートで待ち受けていないか、相手側や途中のファイアウォールが、拒否（REJECT）として RST を返したと考えられます。": "Probably the peer does not listen on that port, or a firewall at the peer or on the way rejected it (REJECT) with RST.",
+  "ICMP unreachable（届けられないという知らせ）が {0} 回ありました": a => `${s(a, "ICMP \"unreachable\" message")}`, "経路がないか、ポートが閉じているか、途中のファイアウォールが拒否を返していると考えられます。": "Probably there is no route, the port is closed, or a firewall on the way rejects it.",
   "TCP の送り直しなどが {0} 回（データの {1}）": "TCP retransmissions etc.: {0} ({1} of data packets)", "ここを通ったあとで失われているものが多いようです。": "Most seem to be lost after passing this point.", "ここに届く前に失われたか、順番が入れ替わったものが多いようです。": "Most seem to be lost or reordered before reaching this point.", "この割合なら、ふつうは気にしなくてよい程度です。": "At this rate it is usually nothing to worry about.",
   "つながった後などの切断（RST）が {0} 回": "Resets (RST) after connecting etc.: {0}", "接続を始めた側から {0} 回、受けた側から {1} 回。{2}アプリが急いで閉じただけのことも多くあります。": "{0} from the opening side, {1} from the accepting side. {2}Often an application simply closed in a hurry.",
   "会話（{0} 件{1}）": "Conversations ({0}{1})", "のうち、量の多い {0} 件": ", showing the {0} largest", "始めた側": "Opened by", "受けた側": "Accepted by", "種類": "Type", "送り直しなど": "Retrans. etc.", "結果": "Result", "プロトコル": "Protocols",
-  "受けた側が何も返さず": "No reply at all", "受けた側が RST で拒否": "Refused with RST", "返事待ちのまま終了": "Ended while waiting for a reply", "つながった": "Connected", "途中から見た通信": "Already in progress",
-  "接続の要求 {0} 回のうち {1} 回。{2}": "{1} of {0} attempts. {2}", "接続の要求 {0} 回のうち {1} 回": "{1} of {0} attempts", "RST も返していない": "No RST either", "始めた側が {0} 回": "the opener {0}×", "受けた側が {0} 回": "the accepter {0}×", "RST を{0}送った": "RST sent by {0}",
+  "SYN に返信なし": "No reply to SYN", "SYN に RST": "RST to SYN", "返信待ちのまま終了": "Ended while waiting for a reply", "つながった": "Connected", "途中から見た通信": "Already in progress",
+  "SYN {0} 回のうち {1} 回。{2}": "{1} of {0} SYN. {2}", "SYN {0} 回のうち {1} 回": "{1} of {0} SYN", "RST も返していない": "No RST either", "始めた側が {0} 回": "the opener {0}×", "受けた側が {0} 回": "the accepter {0}×", "RST を{0}送った": "RST sent by {0}",
   "パケットの大きさ（バイト）": "Packet sizes (bytes)", "1519 以上は、分割や結合を NIC に任せているため、まとめて渡されたものです。異常ではありません。": "Sizes of 1519 and above are packets handed over in bulk because the NIC does the splitting and merging. This is normal.",
 
   // ブロック
   "ブロック": "Block", "{0} を止める": "Block {0}", "{0} への接続を止める": "Block connections to {0}", "{0} を止めました": "Blocked {0}", "{0} を解除しました": "Unblocked {0}", "解除": "Unblock", "すべて解除": "Unblock all", "すべて解除しました": "All blocks removed", "止めているもの（{0} 件）": "Blocked ({0})",
   "すべてのゲスト": "All guests", "範囲": "Range", "守るゲスト": "Guest to protect", "返し方": "Response", "期限": "Duration", "期限なし": "No expiry", "{0}（256 個の IP）": "{0} (256 IPs)", "RST を返す（閉じていると伝える）": "Send RST (looks closed)", "捨てる（何も返さない）": "Drop (no reply)", "捨てる": "Drop",
-  "この範囲からは、これまでに {0} の IP から {1} 回来ています。": "So far {1} connections from {0} IPs in this range.", "この範囲から来た記録はありません。": "Nothing recorded from this range.", "そのうち {0} の IP には、ゲストが応答していました。使っている人がいるかもしれません。": "A guest answered {0} of these IPs. They may be legitimate users.",
+  "この範囲からは、これまでに {0} の IP から {1} 回来ています。": "So far {1} connections from {0} IPs in this range.", "この範囲から来た記録はありません。": "Nothing recorded from this range.", "そのうち {0} の IP には、ゲストが SYN-ACK を返していました。使っている人がいるかもしれません。": "A guest sent SYN-ACK to {0} of these IPs. They may be legitimate users.",
   "止めるのは、相手から始まる TCP の接続だけです。つながっている通信と、ゲストから始める通信は止まりません。": "Only TCP connections opened by the peer are blocked. Existing connections and those opened by the guest are not affected.",
   "あと {0} 秒": "{0} s left", "あと {0} 分": "{0} min left", "あと {0} 時間": "{0} h left", "あと {0} 日": a => `${s(a, "day")} left`, "{0}・{1}・{2}・止めた回数 {3}{4}": "{0} · {1} · {2} · blocked {3}×{4}",
   "ずっと止めるには": "To block permanently", "足す相手": "Peer to add", "止めているものすべて（{0} 件）": "Everything blocked now ({0})", "最初に 1 回だけ（IPSet とルールを作る）": "Once, at first (create the IPSet and rules)", "相手を IPSet に足す": "Add peers to the IPSet",
@@ -108,7 +122,7 @@ export const EN: Record<string, Entry> = {
   "PVE の API につながりません": "Cannot reach the PVE API", "ログインできませんでした": "Login failed", "{0}ができます": a => `can ${a.toLowerCase()}`, "見るだけ": "view only", "操作の記録": "Audit log", "読み込めませんでした": "Could not load",
   "web を起動してからの、直近 200 件です。すべての記録は、ホストの journal にあります": "The last 200 entries since the web service started. The full log is in the host's journal",
   "DNS の応答から名前を表示": "Show names from DNS replies", "オンの間だけ、ゲストが受け取った DNS の応答から、名前と IP の対応をメモリに覚えます。オフにすると消えます。ゲストが前に調べて覚えている名前は、次に調べ直すまで出ません。": "While on, names and IPs in DNS replies to your guests are kept in memory. Turning it off erases them. Names a guest has already cached appear only after its next lookup.",
-  "デモ用の表示": "Demo view", "記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。": "For articles and screen sharing: hides your public IPs and their names, your IPv6 prefix, usable ports and user name. Peer IPs, LAN IPs and the host name stay visible. Only this page changes, not the contents of pcap files.",
+  "デモ用の表示": "Demo view", "記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名、VM・CT の名前を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。": "For articles and screen sharing: hides your public IPs and their names, your IPv6 prefix, usable ports, user name and the names of VMs and CTs. Peer IPs, LAN IPs and the host name stay visible. Only this page changes, not the contents of pcap files.",
   "自分のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります": "Your public IP is not known yet. Until then it may appear in the diagram and lists", "{0} のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります": "The public IP of {0} is not known yet. Until then it may appear in the diagram and lists", "（自分の名前）": "(hidden name)",
   "ソースコード（AGPL-3.0）": "Source code (AGPL-3.0)",
 };

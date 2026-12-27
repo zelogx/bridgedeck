@@ -20,7 +20,7 @@ mkdir -p "$L" "$DOC" "$R/usr/bin" "$R/usr/lib/systemd/system" "$R/DEBIAN" dist
 go build -trimpath -ldflags "-s -w -X github.com/zelogx/bridgedeck/internal/version.V=$V" -o "$L/" ./cmd/...
 install -m 755 packaging/bridgedeck "$R/usr/bin/"
 install -m 755 deploy/auth-setup.sh deploy/auth-cert.sh "$L/"
-install -m 644 packaging/cleanup.sh packaging/lang.sh "$L/"
+install -m 644 packaging/cleanup.sh packaging/lang.sh packaging/sink.sh "$L/"
 install -m 644 packaging/units/* "$R/usr/lib/systemd/system/"
 install -m 644 README.md README_jp.md LICENSE "$DOC/"
 # 使っている部品の一覧（SBOM）と、そのライセンス。実行ファイルに本当に入っているものだけ

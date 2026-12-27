@@ -34,8 +34,10 @@ import (
 	"github.com/zelogx/bridgedeck/internal/exits"
 	"github.com/zelogx/bridgedeck/internal/feed"
 	"github.com/zelogx/bridgedeck/internal/geo"
+	"github.com/zelogx/bridgedeck/internal/guests"
 	"github.com/zelogx/bridgedeck/internal/line"
 	"github.com/zelogx/bridgedeck/internal/names"
+	"github.com/zelogx/bridgedeck/internal/record"
 	"github.com/zelogx/bridgedeck/internal/schema"
 	"github.com/zelogx/bridgedeck/internal/tally"
 	"github.com/zelogx/bridgedeck/internal/version"
@@ -56,6 +58,7 @@ type hub struct {
 	nics     []byte   // 最後の nics.snapshot
 	owners   []byte   // 最後の neighbors.learned
 	exits    []byte   // 最後の exits.snapshot
+	guests   []byte   // 最後の guests.snapshot
 	publics  []byte   // 最後の public_ips.status
 	mine     []string // パブリック IP
 	lines    *lines   // nil なら、回線の種類は出さない
@@ -63,11 +66,14 @@ type hub struct {
 	names *names.Resolver // nil なら逆引きしない
 	fresh []schema.Name   // まだブラウザに送っていない名前
 
-	blocks    *blocks      // nil なら使えない
-	captures  *captures    // nil なら使えない
-	tally     *tally.Tally // 外から始まった接続
-	tallied   uint64       // 送った時点の Change
-	geo       *geo.DB      // nil なら国と運営元は出さない
+	blocks    *blocks        // nil なら使えない
+	captures  *captures      // nil なら使えない
+	tally     *tally.Tally   // 外から始まった接続
+	tallied   uint64         // 送った時点の Change
+	record    *record.Record // 待ち受けポートと、1 時間ごとの通信量・CPU 時間
+	nicList   []schema.NIC   // 最後に届いた NIC。collector が止まっている間も覚えておく
+	listened  listened
+	geo       *geo.DB // nil なら国と運営元は出さない
 	geoStatus []byte
 	homeAuto  bool // このホストのある国を、パブリック IP から決める
 	home      string
@@ -137,13 +143,13 @@ func (h *hub) join(s *auth.Session) (chan []byte, bool) {
 	if len(h.browsers) >= maxBrowsers {
 		return nil, false
 	}
-	ch := make(chan []byte, 16)
+	ch := make(chan []byte, 32)
 	ch <- h.sessionStatus(s)
 	ch <- h.status
 	if h.nics != nil {
 		ch <- h.nics
 	}
-	for _, b := range [][]byte{h.exits, h.publics} {
+	for _, b := range [][]byte{h.guests, h.exits, h.publics} {
 		if b != nil {
 			ch <- b
 		}
@@ -164,6 +170,7 @@ func (h *hub) join(s *auth.Session) (chan []byte, bool) {
 		ch <- h.owners
 	}
 	ch <- h.inbound()
+	ch <- h.listening(time.Now())
 	ch <- h.captureStatus(s)
 	ch <- h.blockStatus(s)
 	if h.dnsStatus != nil {
@@ -346,6 +353,7 @@ func (h *hub) line(b []byte) {
 			Names     []schema.Name
 			Enabled   bool
 			SYNs      []schema.SYN
+			NICs      []schema.NIC
 		}
 	}
 	if json.Unmarshal(b, &e) != nil || e.Schema != schema.Version {
@@ -355,7 +363,7 @@ func (h *hub) line(b []byte) {
 	defer h.mu.Unlock()
 	switch e.Type {
 	case "nics.snapshot":
-		h.nics = b
+		h.nics, h.nicList = b, e.Data.NICs
 	case "exits.snapshot":
 		h.exits = b
 	case "icmp.errors": // そのまま渡す
@@ -365,6 +373,7 @@ func (h *hub) line(b []byte) {
 	case "neighbors.learned":
 		h.owners = b
 		h.tally.SetOwn(e.Data.Neighbors)
+		h.record.SetOwn(e.Data.Neighbors)
 	case "dns_names.status":
 		h.dnsStatus, h.dnsNames = b, nil
 		if e.Data.Enabled {
@@ -385,12 +394,16 @@ func (h *hub) line(b []byte) {
 		}
 	case "flows.delta":
 		h.tally.Add(e.Data.Flows, e.Data.Truncated, time.Now(), h.locate) // 画面を閉じていても数える
-		if len(h.browsers) == 0 {                                         // 誰も見ていなければ、ここまで
+		h.record.Add(e.Data.Flows, time.Now(), h.tally.Outside)
+		if len(h.browsers) == 0 { // 誰も見ていなければ、ここまで
 			h.geoFresh = nil // 後から開いたブラウザには geoCache から渡す
 			break
 		}
 		if h.tally.Change() != h.tallied {
 			h.send(h.inbound())
+		}
+		if now := time.Now(); h.listened.due(h.record, now) {
+			h.send(h.listening(now))
 		}
 		if h.geo != nil {
 			for _, f := range e.Data.Flows {
@@ -537,7 +550,7 @@ func (h *hub) setDNS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	req := schema.Request{Schema: schema.Version, Type: "dns_names.set", Data: schema.DNSNames{Enabled: *v.Enabled}}
+	req := schema.Request{Schema: schema.Version, Type: "dns_names.set", Data: schema.RequestData{Enabled: *v.Enabled}}
 	if h.collector == nil || h.collector.Request(req) != nil {
 		http.Error(w, "collector unavailable", http.StatusServiceUnavailable)
 		return
@@ -666,6 +679,7 @@ func main() {
 	exitFile := flag.String("exit-file", "", "file in the same format as -exit; changes by other tools apply without a restart")
 	lineHost := flag.Bool("line", false, "check this host's connection type once a day (asks the STUN servers of Cloudflare and Google)")
 	lineDir := flag.String("line-dir", "", "directory with results for other exits (output of bridgedeck-line -json) named <bridge>.json")
+	history := flag.Bool("history", true, "keep hourly traffic and CPU time per guest (4 weeks) and listening ports across restarts, in -state")
 	flag.Parse()
 	log.SetFlags(0)
 	addrs := strings.Split(*listen, ",")
@@ -682,8 +696,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	var cert tls.Certificate
+	var pve *auth.PVE
 	if *authDir != "" {
 		dir := *authDir
 		if dir == "credentials" {
@@ -700,6 +715,7 @@ func main() {
 		if err != nil {
 			log.Fatal("host name: ", err)
 		}
+		pve = p
 		h.auth, h.hosts = auth.New(p), strings.Fields(strings.ToLower(string(name)))
 	}
 	save := func() {}
@@ -709,6 +725,11 @@ func main() {
 			log.Print("record of inbound connections: ", err)
 		}
 		h.tally = t
+		if *history {
+			if h.record, err = record.Load(*stateDir); err != nil {
+				log.Print("record of guests: ", err)
+			}
+		}
 		save = func() {
 			h.mu.Lock()
 			b, err := h.tally.Encode()
@@ -718,6 +739,9 @@ func main() {
 			}
 			if err != nil {
 				log.Print("saving the record: ", err)
+			}
+			if *history {
+				h.saveRecord(*stateDir)
 			}
 		}
 		go func() { // 書くのは 1 時間に 1 回と、終わるときだけ
@@ -778,8 +802,15 @@ func main() {
 	if *rdns {
 		h.names = names.New(ctx, h.named)
 	}
+	if *history && *stateDir != "" {
+		go h.countHours(ctx)
+	}
 	h.collector = &feed.Client{Up: h.setStatus, Line: h.line}
 	go h.collector.Run(ctx, *socket)
+	if pve != nil {
+		go h.watchGuests(ctx, pve.Guests, guests.NewCPU(guests.Root), guests.NewHost("/proc"))
+		go h.nameBridges(ctx, pve.Bridges, h.collector.Request)
+	}
 
 	if h.auth != nil {
 		h.auth.OnRole = h.roleChanged

@@ -10,14 +10,18 @@ A live view of the network traffic on Proxmox VE, in your browser. Nothing is in
 | --- | --- |
 | ![Topology](assets/topology-en.png) | ![World map](assets/map-en.png) |
 
-The screenshots on this page use made-up data.
+The screenshots on this page use made-up data and show a very busy example. A typical home will rarely look this lively. The map in particular stays almost empty by default, because your router drops connections from the Internet first (to see them, go to [See what arrives from the Internet](#see-what-arrives-from-the-internet-sink)).
 
 - Animated diagrams and a world map of the traffic between guests, the LAN and the Internet
+- CPU usage of each guest (the size of its circle), and how much it has to wait for CPU, disk or memory (PSI, the color). The same for the whole host, with a hint whether to suspect the guest's limits or the host
+- TCP ZeroWindow, sent when a receiver cannot keep up, shown on the line between the two
+- Listening TCP ports of each guest, learned from real SYN-ACKs without scanning
+- Guests sail into the diagram when they start
 - Inbound connections from the Internet, with port scan detection
 - Packet capture of the traffic you pick, with the results explained in plain language
 - Temporary blocking of peers you pick (off by default)
 
-> This is an early version (0.1).
+> This is an early version (0.2).
 
 Bridgedeck is most interesting on a host where several VMs and containers are already running. On a fresh Proxmox VE with little traffic, there is not much to see.
 
@@ -28,9 +32,9 @@ Bridgedeck is most interesting on a host where several VMs and containers are al
 
 ## What it does to your host
 
-- **It only watches.** Small eBPF programs on the host side of each guest's NIC count packets and pass them on. Network, firewall and guest settings of PVE are not changed. The only exception is blocking, which is off until you turn it on
+- **It only watches.** Small eBPF programs on the host side of each guest's NIC count packets and pass them on. Network, firewall and guest settings of PVE are not changed. There are two exceptions: blocking, which is off until you turn it on, and the sink container, which is created only when you run `bridgedeck sink create`
 - **It is light.** The services used less than 0.1% of one CPU core, even while a VM and a container exchanged about 65 Gbps, and about 30 to 50 MB of memory in total. The eBPF programs add a little work for each packet: in that test, the top speed from the VM to the container was about 10% lower (64 instead of 70 Gbps), and in the other direction there was no clear difference. Very many small packets per second have not been measured yet
-- **It spares your disk.** Live data stays in memory. Only small summaries (once an hour) and the captures you take are written to disk
+- **It spares your disk.** Live data stays in memory. Only small summaries (once an hour) and the captures you take are written to disk. See [Records it keeps](#records-it-keeps) for what they contain
 - **If it stops, your traffic does not.** Guests keep communicating, and everything that was blocked passes again
 
 ## Install
@@ -103,7 +107,7 @@ pveum user modify <user> --append --groups bridgedeck-capture
 
 ## Language
 
-The page follows your browser's language (English or Japanese). You can change it on the login page and at the bottom of the right column. Commands follow your locale or the language of your PVE datacenter; `bridgedeck --lang en status` sets it explicitly. Logs are in English.
+The page follows your browser's language (English or Japanese). You can change it on the login page and in the settings (the gear at the top right). Commands follow your locale or the language of your PVE datacenter; `bridgedeck --lang en status` sets it explicitly. Logs are in English.
 
 ## External queries
 
@@ -114,6 +118,42 @@ By default, Bridgedeck asks external servers for the following. Use `bridgedeck 
 - Names of peers, by reverse DNS lookup (the DNS server this host uses)
 
 Countries and operators are looked up in local data (DB-IP Lite), so no peer IP is sent out for that. `setup` asks before downloading the data.
+
+## Records it keeps
+
+They stay in `/var/lib/bridgedeck-web` on this host. Nothing is sent out.
+
+| Record | Kept for |
+| --- | --- |
+| Number of inbound connections from the Internet, with peer IPs and ports | Hourly numbers: 8 weeks. Peers: up to 20,000 |
+| Listening ports of each guest | 30 days after they were last used |
+| Traffic and CPU time of each guest (hourly totals, without peers) | 4 weeks |
+
+The traffic and CPU totals are not shown yet. They are recorded in advance, so that the next version can show whether a guest is busier than usual. To stop keeping the last two, add `-history=false` to `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf` and run `systemctl restart bridgedeck`. What was recorded until then is in `/var/lib/bridgedeck-web/guests.json.gz`, which you can delete.
+
+## See what arrives from the Internet (sink)
+
+In most homes, the router drops scans from the Internet before Bridgedeck can see them. To see them, create a small empty container (a sink) and point the DMZ of your router at it.
+
+```bash
+bridgedeck sink create --ip 192.0.2.250/24   # a free IP on your LAN
+bridgedeck sink status                       # is it closed? how much has arrived?
+bridgedeck sink remove                       # after turning off the DMZ in your router
+```
+
+- The sink listens on nothing and refuses every TCP connection. The command checks from the outside that it is closed before it tells you to set the DMZ
+- **Do not point the DMZ at anything else.** A PC or a NAS there would be exposed to the Internet
+- How much you see depends on your line. If nothing shows up for a while, it is not necessarily broken
+
+  | Line | What arrives | For reference: TCP connections per day |
+  | --- | --- | --- |
+  | Your own public IPv4 address (such as PPPoE) | All ports | about 13,000 |
+  | Shared IPv4 address (such as MAP-E) | Only the ports assigned to you (240 in this example) | about 15 |
+  | DS-Lite, CGNAT | Nothing | 0 |
+
+  Measured for about two days in December 2026 on the PPPoE line of one home in Japan. The MAP-E number is calculated from the part of those records that hit the assigned ports. It varies with your line and over time
+- We recommend kernel 7.0.14-25 or later on your PVE (check with `uname -r`; a reboot is needed after the update). Bridgedeck also works with older kernels, but they have a flaw that can be attacked with SYN packets carrying IP options (CVE-2026-98432). The sink drops TCP packets with IP options, but this protects only the sink. Other containers, such as your public servers, use the kernel of the host and are affected. For VMs, what matters is the kernel inside the VM
+- This adds one container to your PVE. `bridgedeck uninstall` removes it as well
 
 ## Everyday commands
 
@@ -131,7 +171,8 @@ bridgedeck uninstall            # remove everything
 - Runs on a single node. Connections that existed before Bridgedeck started may be missing their path through a router
 - **What the PVE firewall drops before it reaches the guest is not shown.** Bridgedeck counts at the guest's NIC, behind the firewall
 - Only IPv4 TCP connections can be blocked. When the PVE firewall is active for the guest, "Send RST" looks like no reply to the peer, because the PVE firewall drops the RST. The same happens to the guest's own RST
-- Tested with Linux bridges: with and without the PVE firewall, VLAN tags, VLAN-aware bridges, and 32 NICs. SDN VNets and Open vSwitch have not been tested yet
+- Tested with Linux bridges (with and without the PVE firewall, VLAN tags, VLAN-aware bridges, 32 NICs) and with Open vSwitch (containers, with and without the PVE firewall, VLAN tags). SDN VNets have not been tested yet
+- NICs whose packets do not pass a tap or veth on the host (PCI passthrough, SR-IOV, DPDK vhost-user) are not visible
 
 ## License
 

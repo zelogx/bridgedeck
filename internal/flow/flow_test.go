@@ -17,7 +17,7 @@ func TestLayout(t *testing.T) {
 	if s := unsafe.Sizeof(addrKey{}); s != 24 {
 		t.Errorf("addrKey %d", s)
 	}
-	if s := unsafe.Sizeof(rawVal{}); s != 32 {
+	if s := unsafe.Sizeof(rawVal{}); s != 40 {
 		t.Errorf("rawVal %d", s)
 	}
 }

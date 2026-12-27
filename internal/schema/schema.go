@@ -51,6 +51,8 @@ type TCPFlags struct {
 	SYN    uint32 `json:"syn"`
 	SYNACK uint32 `json:"synack"`
 	RST    uint32 `json:"rst"`
+	// ZeroWindow（受信バッファーに空きがないので、送るのを止めてほしい）を送った数
+	ZeroWin uint32 `json:"zwin,omitempty"`
 }
 
 // NICsSnapshot は、いま取り付けている NIC の全体。接続時と、変化があったときに送る。
@@ -65,7 +67,8 @@ type NIC struct {
 	Kind string `json:"kind"` // tap / veth
 	// つながっている先のブリッジや VNet。分からなければ空
 	Bridge   string `json:"bridge"`
-	Firewall bool   `json:"firewall"` // PVE の FW 用のブリッジを通る
+	Firewall bool   `json:"firewall"`        // PVE の FW 用のブリッジを通る
+	Named    bool   `json:"named,omitempty"` // bridge は、web が PVE の設定から当てた名前（Open vSwitch）
 }
 
 // ICMPErrors は、届けられなかった通信についての ICMP の知らせ（icmp.errors）。前回からの分。
@@ -104,11 +107,17 @@ type HubStatus struct {
 	Version   string `json:"version"`
 }
 
-// Request は、web から collector への要求。いまは dns_names.set だけ。
+// Request は、web から collector への要求（dns_names.set と bridges.set）。
 type Request struct {
-	Schema string   `json:"schema"`
-	Type   string   `json:"type"`
-	Data   DNSNames `json:"data"`
+	Schema string      `json:"schema"`
+	Type   string      `json:"type"`
+	Data   RequestData `json:"data"`
+}
+
+type RequestData struct {
+	Enabled bool `json:"enabled,omitempty"` // dns_names.set
+	// bridges.set: ホスト側の NIC の名前 → つなぎ先。ホストから分からないもの（Open vSwitch）だけに使う
+	Bridges map[string]string `json:"bridges,omitempty"`
 }
 
 // NamesLearned は、通信相手の IP の名前。新しく分かった分と、接続時の全体。
@@ -240,7 +249,8 @@ type InSource struct {
 	Country  string   `json:"country"`
 	Org      string   `json:"org"`
 	Syn      uint64   `json:"syn"`
-	Answered uint64   `json:"answered"`
+	Answered uint64   `json:"answered"` // ゲストが返した SYN-ACK
+	Reset    uint64   `json:"reset"`    // ゲストが SYN-ACK なしで返した RST
 	First    int64    `json:"first"`
 	Last     int64    `json:"last"`
 	Ports    []uint16 `json:"ports"` // 新しい順に 20 件まで
@@ -295,4 +305,59 @@ type Capture struct {
 	Dropped int    `json:"dropped"` // 取りこぼした数。分からなければ -1
 	Reason  string `json:"reason"`
 	Error   string `json:"error"`
+}
+
+// GuestsSnapshot は、このホストの VM・CT の名前とコアの数（guests.snapshot）。
+type GuestsSnapshot struct {
+	Guests []Guest `json:"guests"`
+}
+
+// Guest の Name は、VM の設定を変えられる人が決めた文字列。解釈せず、そのまま文字として出す。
+type Guest struct {
+	VMID int     `json:"vmid"`
+	Name string  `json:"name"`
+	CPUs float64 `json:"cpus"` // 使えるコアの数。分からなければ 0
+}
+
+// GuestsCPU は、直前の間に使ったコアの数（guests.cpu）。1.5 なら 1 コア半。
+type GuestsCPU struct {
+	CPU []GuestCPU `json:"cpu"`
+}
+
+type GuestCPU struct {
+	VMID int     `json:"vmid"`
+	Used float64 `json:"used"`
+	// PSI: 直近 10 秒のうち、CPU・ディスク・メモリを待たされた時間の割合（%）。読めなければ 0
+	WaitCPU float64 `json:"wait_cpu,omitempty"`
+	WaitIO  float64 `json:"wait_io,omitempty"`
+	WaitMem float64 `json:"wait_mem,omitempty"`
+}
+
+// Listening は、ゲストが SYN に SYN-ACK を返したことのあるポート（listening.snapshot）。スキャンはしていない。
+type Listening struct {
+	Guests []ListenGuest `json:"guests"`
+}
+
+type ListenGuest struct {
+	VMID  int          `json:"vmid"`
+	Ports []ListenPort `json:"ports"`
+}
+
+type ListenPort struct {
+	Port  uint16 `json:"port"`
+	First int64  `json:"first"` // UNIX 秒
+	Last  int64  `json:"last"`
+	Wan   int64  `json:"wan"` // 最後に外部の相手に返した時刻。なければ 0
+	N     uint64 `json:"n"`   // 返した SYN-ACK の数
+}
+
+// HostLoad は、ホスト全体の負荷（host.load）。PSI には、中の VM・CT の待ちも入る。
+type HostLoad struct {
+	CPUs     int     `json:"cpus"`
+	Used     float64 `json:"used"` // 使ったコアの数
+	MemTotal uint64  `json:"mem_total"`
+	MemUsed  uint64  `json:"mem_used"` // すぐには空けられない分（ZFS の ARC も入る）
+	WaitCPU  float64 `json:"wait_cpu"`
+	WaitIO   float64 `json:"wait_io"`
+	WaitMem  float64 `json:"wait_mem"`
 }

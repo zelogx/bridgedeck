@@ -5,11 +5,11 @@ import { locale, srv, start as startLang, T } from "./i18n";
 import { blockButton, BlockStatus, init as initBlock, setCan, setNode, setStatus as setBlocks } from "./block";
 import { captureButton, setStatus as setCaptures } from "./capture";
 import { learn, on as demoOn, start as startDemo } from "./demo";
-import { orgKind, portName } from "./known";
+import { orgKind, infraName, portName } from "./known";
 import { countryName } from "./map";
-import { Exit, FlowsDelta, Geo, hops, How, IcmpError, Inbound, InSource, InSources, Model, Name, Neighbor, Nic, Span, Target, tcpOptions } from "./model";
+import { Exit, FlowsDelta, Geo, Guest, GuestCpu, HostLoad, hops, How, IcmpError, Inbound, ListenGuest, InSource, InSources, Model, Name, Neighbor, Nic, Span, Target, tcpOptions } from "./model";
 import { ready, Session, setSession, start as onLogin } from "./session";
-import { COLOR, Mode, short, View } from "./view";
+import { COLOR, heat, Mode, short, View } from "./view";
 
 const $ = (id: string) => document.getElementById(id)!;
 startLang();
@@ -36,6 +36,7 @@ const dnsBox = $("dns") as HTMLInputElement;
 function dnsSwitch(): void {
   dnsBox.checked = dnsOn;
   dnsBox.disabled = !linked || !collector;
+  $("dnsmark").hidden = !dnsOn;
 }
 dnsBox.addEventListener("change", async () => {
   dnsBox.disabled = true; // 結果は dns_names.status で届く
@@ -86,6 +87,12 @@ function exitsPanel(): void {
   const unknown = l.filter(e => !e.public).map(e => e.bridge || T("このホスト"));
   $("demowarn").hidden = !demoOn || !unknown.length && !!l.length;
   $("demowarn").textContent = l.length ? T`${unknown.join(T("、"))} のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります` : T("自分のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります");
+  // 設定を閉じていても、オンのままだと分かるように印を出す
+  $("demomark").hidden = !demoOn;
+  $("demomark").classList.toggle("warn", !$("demowarn").hidden);
+  $("demomark").textContent = $("demowarn").hidden ? T("自分の IP は非表示") : T("自分の IP が写るかもしれません");
+  $("exitsum").textContent = T`${count(l.length)} か所`;
+  $("exitold").hidden = !l.some(e => e.source === "old");
   if (busy("exitlist")) return; // 選んでコピーしている間は描き直さない
   $("exitlist").replaceChildren(...l.map(e => {
     const li = el("li", ""), dl = el("dl", "");
@@ -128,6 +135,29 @@ function scansPanel(country: string | null, map: boolean): void {
     if (model.blocked(s.net, s.vmid)) head.append(el("span", "note stopmark", T("止めています")));
     li.append(el("span", "who", s.net), head, nums, el("div", "geo", [countryName(s.country), orgKind(s.org), s.org].filter(Boolean).join(T("・"))));
     if ((s.known ?? 0) >= 3) li.append(el("div", "geo", T`特徴が分かる ${count(s.known!)} の IP のうち、${count(s.same!)} が同じ特徴${s.tool ? T`（${TOOL[s.tool] ?? s.tool}）` : ""}`));
+    return li;
+  }));
+}
+
+// 待ち受けているポート。ゲストが返した SYN-ACK から分かったものだけ
+function listenPanel(sel: string | null): void {
+  const l = model.listening(sel), all = l.flatMap(g => g.ports), wan = all.filter(p => p.wan).length, max = sel ? 200 : 10;
+  $("lissum").textContent = sel ? T`${name(sel)}: ${count(all.length)} ポート` : T`${count(l.length)} 台、${count(all.length)} ポート`;
+  $("liswan").hidden = !wan; $("liswan").textContent = T`外部 ${count(wan)}`;
+  $("lisempty").hidden = all.length > 0;
+  const shown = l.slice(0, sel ? 1 : 8), rest = l.length - shown.length;
+  $("lisrest").hidden = !rest; $("lisrest").textContent = T`ほか ${count(rest)} 台は、丸を選ぶと出ます`;
+  if (busy("lislist")) return;
+  $("lislist").replaceChildren(...shown.map(g => {
+    const li = el("li", ""), id = `g${g.vmid}`, chips = el("div", "ports");
+    const ports = [...g.ports].sort((a, b) => Number(!!b.wan) - Number(!!a.wan) || a.port - b.port);
+    for (const p of ports.slice(0, max)) {
+      const known = portName(String(p.port)), c = el("span", p.wan ? "chip wan" : "chip", known ? `${p.port} ${known}` : String(p.port));
+      c.title = [T`CT・VM が SYN-ACK を返した回数: ${count(p.n)}`, T`最後: ${ago(p.last)}`, p.wan ? T`外部の相手に最後に返した: ${ago(p.wan)}` : T("外部の相手には、まだ返していない")].join("\n");
+      chips.append(c);
+    }
+    if (ports.length > max) chips.append(el("span", "more", T`ほか ${count(ports.length - max)}`));
+    li.append(el("span", "who", name(id)), el("span", "gname", demoOn ? "" : model.guestName(id)), chips);
     return li;
   }));
 }
@@ -236,7 +266,8 @@ function drawSources(country: string | null, map: boolean, force = false): void 
     if (stopped) marks.append(el("span", "note stopmark", T("止めています")));
     if (e.scan) marks.append(el("span", "note scanmark", T("スキャン")));
     if (e.packet?.tool) marks.append(el("span", "note scanmark", TOOL[e.packet.tool] ?? e.packet.tool));
-    li.append(who, nums, el("div", "geo", [country === null ? countryName(e.country) : "", top ? ago(e.last) : T`${count(e.syn)} 回`, `${name(`g${e.vmid}`) || e.vmid} ${e.answered ? T("が応答") : T("は応答せず")}`, e.org].filter(Boolean).join(T("・"))));
+    li.append(who, nums, el("div", "geo", [country === null ? countryName(e.country) : "", top ? ago(e.last) : T`${count(e.syn)} 回`, `${name(`g${e.vmid}`) || e.vmid}: ${reply(e)[0]}`, e.org].filter(Boolean).join(T("・"))));
+    (li.lastElementChild as HTMLElement).title = `${reply(e)[0]}: ${reply(e)[1]}`;
     if (marks.childElementCount) li.append(marks);
     if (info) li.append(info);
     return li;
@@ -252,11 +283,24 @@ function panel(): void {
   $("peers").textContent = String(model.nodes.size - guests.length);
   $("others").textContent = rate(model.others) + (model.truncated ? T("（件数の上限あり）") : "");
 
+  const h = model.host(performance.now());
+  const whole = (t: string) => t.replace(/ /g, "\u00a0"); // 「メモリ」と「0%」の間で折り返さない
+  $("hostrow").hidden = $("waitrow").hidden = !h;
+  if (h) {
+    const pc = (n: number) => `${Math.round(n)}%`, max = Math.max(h.wait_cpu, h.wait_io, h.wait_mem);
+    $("hostname").textContent = T`ホスト（${h.cpus} コア）`;
+    $("hostload").textContent = [`CPU ${pc(100 * h.used / h.cpus)}`, h.mem_total ? T`メモリ ${pc(100 * h.mem_used / h.mem_total)}` : ""].filter(Boolean).map(whole).join(T("、"));
+    $("hostwait").textContent = [`CPU ${pc(h.wait_cpu)}`, T`ディスク ${pc(h.wait_io)}`, T`メモリ ${pc(h.wait_mem)}`].map(whole).join(T("、"));
+    $("waitrow").title = T("直近 10 秒のうち、CPU・ディスク・メモリを待たされた処理があった時間の割合です。中の VM・CT の待ちも入ります");
+    $("hostwait").style.color = max > 5 ? heat(max) : "";
+  }
+
   const country = view.selected?.startsWith("c") && view.mode === "map" ? view.selected.slice(1) : null;
   inboundPanel(country);
   exitsPanel();
+  listenPanel(view.selected?.startsWith("g") && view.mode !== "map" ? view.selected : null);
   const sel = view.selected && model.nodes.has(view.selected) ? view.selected : null;
-  $("scope").textContent = country !== null ? T`${countryName(country)} との通信` : sel ? T`${name(sel)} の通信` : T("すべての通信");
+  $("scope").textContent = country !== null ? T`${countryName(country)} との通信` : sel ? T`${[name(sel), demoOn ? "" : model.guestName(sel)].filter(Boolean).join(" ")} の通信` : T("すべての通信");
   $("clear").hidden = !sel && country === null;
 
   // 一番上の通信量は、選んだものに合わせる
@@ -315,12 +359,19 @@ function panel(): void {
       pair.append(who);
     });
     const nums = el("div", "nums"), label = el("span", "svc", svc);
+    if (infraName(svc)) label.append(el("span", "note", infraName(svc)));
     if (lost) {
       const out = ids[1] === NET;
       label.append(el("span", "note lost", out ? T("戻りが見えない") : T("出口が見えない")));
       li.title = out ? T("インターネットに出たあと、戻ってくるのが見えません。回線、ルーターの転送、FW のどこかで止まっている可能性があります")
         : T`${name(ids[1])} に入ったあと、出ていくのが見えません。FW や経路の設定で止まっている可能性があります`;
     } else if (how && NOTE[how]) label.append(el("span", "note", NOTE[how]));
+    const z = model.zero(ids, svc, performance.now());
+    if (z) {
+      const note = el("span", "note zero", "ZeroWindow");
+      note.title = T`${name(z.from)} が ZeroWindow を送りました。${name(z.from)} の受信バッファーに空きがなく、${name(z.to)} に送るのを止めるよう伝えています`;
+      label.append(note);
+    }
     nums.append(label);
     if (lr + rl > 0) nums.append(el("span", "num", `→ ${rate(lr)}`), el("span", "num", `← ${rate(rl)}`));
     else nums.append(el("span", ""), el("span", "num", T("停止中")));
@@ -338,6 +389,32 @@ function panel(): void {
   empty.hidden = rows.length > 0;
   empty.textContent = !received ? T("最初のデータを待っています") : guests.length === 0 ? T("取り付けているゲストがありません") : T("いまは通信がありません");
 }
+
+// ゲストが返したパケットを、その名前で出す。意味は、行に重ねると出る
+const reply = (e: { answered: number; reset?: number }): [string, string] =>
+  e.answered ? ["SYN-ACK", T("接続を受け入れた")] : e.reset ? ["RST", T("接続を断った")]
+    : [T("返信なし（DROP など）"), T("何も返していない。ファイアウォールが捨てた（DROP）か、ゲストが止まっている")];
+
+// 出口はほとんど変わらないので、最初は閉じておく。開閉はブラウザが覚える
+const exitBox = $("exitbox") as HTMLDetailsElement;
+try { exitBox.open = localStorage.getItem("bridgedeck.exits") === "open"; } catch { /* 閉じたまま */ }
+exitBox.addEventListener("toggle", () => { try { localStorage.setItem("bridgedeck.exits", exitBox.open ? "open" : "closed"); } catch { /* 保存できなくても動く */ } });
+
+const lisBox = $("lisbox") as HTMLDetailsElement;
+try { lisBox.open = localStorage.getItem("bridgedeck.listening") === "open"; } catch { /* 閉じたまま */ }
+lisBox.addEventListener("toggle", () => { try { localStorage.setItem("bridgedeck.listening", lisBox.open ? "open" : "closed"); } catch { /* 保存できなくても動く */ } });
+
+function openSettings(open: boolean, focus = true): void {
+  $("settings").hidden = !open;
+  $("setbtn").setAttribute("aria-expanded", String(open));
+  if (focus) $(open ? "settings" : "setbtn").focus();
+}
+$("setbtn").addEventListener("click", () => openSettings($("settings").hidden));
+$("setclose").addEventListener("click", () => openSettings(false));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("settings").hidden) openSettings(false); });
+document.addEventListener("pointerdown", e => { // 外を押したら閉じる
+  if (!$("settings").hidden && !(e.target as Element).closest("#settings, #setbtn")) openSettings(false, false);
+});
 
 startDemo($("stage") as HTMLCanvasElement, $("demo") as HTMLInputElement);
 const view = new View($("stage") as HTMLCanvasElement, model, panel); // 図を触っているので、一覧は必ず描き直される
@@ -377,6 +454,8 @@ async function connect(wait: number, why = ""): Promise<void> {
       if (e.type === "hub.status") {
         const s = e.data as { collector: boolean; version?: string };
         collector = s.collector; $("version").textContent = s.version ? `Bridgedeck ${s.version}` : "Bridgedeck";
+        // 公開版は v0.2.0、試作の版（0.3.0~git…）は v0.3.0-dev。重ねると全体が出る
+        const [num, dev] = (s.version ?? "").split("~"); $("ver").textContent = /^\d/.test(num) ? `v${num}${dev ? "-dev" : ""}` : num; $("ver").title = s.version ?? "";
         if (!collector) { dnsOn = false; model.forgetDns(); }
       }
       if (e.type === "dns_names.status") {
@@ -384,6 +463,10 @@ async function connect(wait: number, why = ""): Promise<void> {
         if (!dnsOn) model.forgetDns();
       }
       if (e.type === "nics.snapshot") model.setNics((e.data as { nics: Nic[] }).nics, now);
+      if (e.type === "guests.snapshot") model.setGuests((e.data as { guests: Guest[] }).guests);
+      if (e.type === "listening.snapshot") model.setListening((e.data as { guests: ListenGuest[] }).guests);
+      if (e.type === "host.load") model.setHost(e.data as HostLoad, now);
+      if (e.type === "guests.cpu") model.setCpu((e.data as { cpu: GuestCpu[] }).cpu, now);
       if (e.type === "session.status") { learn({ ips: [], names: [(e.data as Session).user], nets: [] }); setSession(e.data as Session); setCan((e.data as Session).block); }
       if (e.type === "block.status") setBlocks(e.data as BlockStatus);
       if (e.type === "exits.snapshot") model.setExits((e.data as { exits: Exit[] | null }).exits ?? []);

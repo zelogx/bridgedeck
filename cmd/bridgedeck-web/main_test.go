@@ -20,12 +20,13 @@ import (
 
 	"github.com/zelogx/bridgedeck/internal/auth"
 	"github.com/zelogx/bridgedeck/internal/capture"
+	"github.com/zelogx/bridgedeck/internal/record"
 	"github.com/zelogx/bridgedeck/internal/schema"
 	"github.com/zelogx/bridgedeck/internal/tally"
 )
 
 func TestHostAndCSP(t *testing.T) {
-	h := newHandler(&hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())})
+	h := newHandler(&hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()})
 	for host, want := range map[string]int{
 		"127.0.0.1:8787": 200, "localhost:9000": 200, "[::1]:8787": 200,
 		"evil.example:8787": 403, "192.168.0.1:8787": 403, "": 403,
@@ -44,7 +45,7 @@ func TestHostAndCSP(t *testing.T) {
 }
 
 func TestWebSocket(t *testing.T) {
-	hb := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	hb := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	hb.setStatus(true)
 	hb.line([]byte(`{"schema":"v1","type":"nics.snapshot"}`))
 	srv := httptest.NewServer(newHandler(hb))
@@ -71,15 +72,26 @@ func TestWebSocket(t *testing.T) {
 	read(`"hub.status"`)
 	read(`"nics.snapshot"`)
 	read(`"inbound.snapshot"`)
+	read(`"listening.snapshot"`)
 	read(`"capture.status"`)
 	read(`"block.status"`)
 	hb.line([]byte(`{"schema":"v1","type":"unknown"}`)) // 渡さない
 	hb.line([]byte(`{"schema":"v1","type":"flows.delta"}`))
 	read(`"flows.delta"`)
+
+	// ゲストが自分の IP から SYN-ACK を返すと、待ち受けポートとしてすぐに伝わる。同じポートの 2 回目は、すぐには伝えない
+	hb.line([]byte(`{"schema":"v1","type":"neighbors.learned","data":{"neighbors":[{"vmid":100,"nic":"net0","ip":"192.168.1.5"}]}}`))
+	read(`"neighbors.learned"`)
+	synack := []byte(`{"schema":"v1","type":"flows.delta","data":{"flows":[{"vmid":100,"nic":"net0","dir":"out","proto":6,"src":"192.168.1.5","dst":"192.168.1.9","sport":8123,"dport":50000,"tcp_flags":{"synack":1}}]}}`)
+	hb.line(synack)
+	read(`"port":8123`)
+	read(`"flows.delta"`)
+	hb.line(synack)
+	read(`"flows.delta"`)
 }
 
 func TestSetDNS(t *testing.T) {
-	h := newHandler(&hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())})
+	h := newHandler(&hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()})
 	const ok, js = "http://127.0.0.1:8787", "application/json"
 	for _, c := range []struct {
 		origin, ctype, body string
@@ -105,7 +117,7 @@ func TestSetDNS(t *testing.T) {
 }
 
 func TestDNSNamesForgotten(t *testing.T) {
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	learned := []byte(`{"schema":"v1","type":"names.learned","data":{"names":[{"ip":"1.1.1.1","name":"a.example","source":"dns"}]}}`)
 	h.line(learned)
 	if len(h.dnsNames) != 0 {
@@ -124,7 +136,7 @@ func TestDNSNamesForgotten(t *testing.T) {
 
 // 画面を開いていない間に来た接続も、後から開いた画面に出る
 func TestCountsWhileClosed(t *testing.T) {
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	h.setStatus(true)
 	h.line([]byte(`{"schema":"v1","type":"flows.delta","data":{"flows":[{"vmid":1,"dir":"in","proto":6,"src":"8.8.8.8","dst":"10.0.0.1","dport":22,"tcp_flags":{"syn":4}}]}}`))
 	ch, _ := h.join(local)
@@ -160,7 +172,7 @@ func TestCapture(t *testing.T) {
 		stopped <- true
 		_ = capture.WriteFrame(c, capture.FrameEnd, []byte(`{"reason":"stopped","dropped":2}`))
 	}()
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	done := make(chan schema.Capture, 9)
 	h.captures, err = newCaptures(ln.Addr().String(), filepath.Join(dir, "x"), func(b []byte) {
 		var e struct{ Data schema.CaptureStatus }
@@ -227,7 +239,7 @@ func TestCapture(t *testing.T) {
 
 // 出口の IP が変わったら、起動し直さなくても反映される
 func TestPublicFollows(t *testing.T) {
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now())}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New()}
 	h.setPublic([]schema.Exit{{Public: "203.0.113.5", Source: "host"}, {Bridge: "vmbr1", Public: "203.0.113.9", Source: "file"}})
 	h.setPublic([]schema.Exit{{Public: "203.0.113.5", Source: "host"}, {Bridge: "vmbr1", Public: "198.51.100.9", Source: "file"}})
 	if len(h.mine) != 2 || h.mine[1] != "198.51.100.9" || !strings.Contains(string(h.publics), "198.51.100.9") {

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { flows, hello, sources } from "./scene.mjs";
+import { cpu, flows, hello, host, sources } from "./scene.mjs";
 
 const OUT = process.argv[2] ?? "assets", ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../cmd/bridgedeck-web/static"), FPS = 12;
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
@@ -35,7 +35,7 @@ async function open(lang, mode, width, height, warm) {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   while (!ws) await new Promise(f => setTimeout(f, 20));
   const step = async ms => {
-    if (Math.floor(t / 2000) !== Math.floor((t - ms) / 2000) || !t) { send("flows.delta", flows(n++)); await new Promise(f => setTimeout(f, 15)); }
+    if (Math.floor(t / 2000) !== Math.floor((t - ms) / 2000) || !t) { send("flows.delta", flows(n++)); send("guests.cpu", cpu()); send("host.load", host()); await new Promise(f => setTimeout(f, 15)); }
     t += ms; await page.clock.runFor(ms);
   };
   for (let i = 0; i < warm * 10; i++) await step(100);

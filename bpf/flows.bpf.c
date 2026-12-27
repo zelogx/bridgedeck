@@ -8,6 +8,8 @@ struct flow_val {
 	__u64 pkts;  /* GSO でまとめられたものは分けて数える */
 	__u32 syn, synack, rst;
 	__u32 isn; /* 最後に見た SYN（SYN-ACK）の SEQ。NAT の前後の突き合わせに使う */
+	__u32 zwin; /* ZeroWindow。RST と SYN のウィンドウは意味が違うので除く */
+	__u32 pad;
 };
 
 struct nic_key { __u32 ifindex, dir; };
@@ -234,12 +236,15 @@ static __always_inline __u64 packets(struct __sk_buff *skb, __u32 hdr_len)
 	return (skb->len - hdr_len + skb->gso_size - 1) / skb->gso_size;
 }
 
-static __always_inline void add_flow(struct flow_val *v, __u64 bytes, __u64 pkts, __u8 f)
+static __always_inline void add_flow(struct flow_val *v, __u64 bytes, __u64 pkts, __u8 f, __u8 win0)
 {
 	__sync_fetch_and_add(&v->bytes, bytes);
 	__sync_fetch_and_add(&v->pkts, pkts);
-	if (!(f & (TCP_SYN | TCP_RST)))
+	if (!(f & (TCP_SYN | TCP_RST))) {
+		if (win0)
+			__sync_fetch_and_add(&v->zwin, 1);
 		return;
+	}
 	/* 足す先を条件で変えると、CAP_PERFMON なしでは検査に通らない。
 	 * 足す先は固定し、足す値（0 か 1）を変える */
 	__u32 syn = (f & TCP_SYN) != 0, ack = (f & TCP_ACK) != 0;
@@ -305,7 +310,7 @@ static __always_inline void count(struct __sk_buff *skb, __u32 dir)
 			return;
 		learn_hop(skb, &k, dir);
 	}
-	add_flow(v, bytes, pkts, l4.tcp_flags);
+	add_flow(v, bytes, pkts, l4.tcp_flags, l4.win0);
 	if (k.proto == (k.family == 4 ? IPPROTO_ICMP : IPPROTO_ICMPV6))
 		learn_icmp(skb, &k, &l4, dir);
 	if (l4.tcp_flags & TCP_SYN)

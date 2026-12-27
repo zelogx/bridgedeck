@@ -45,12 +45,12 @@ export function findings(s: Stats, dropped: number, who: Who): Finding[] {
   if (!s.pkts) return [{ level: "info", text: T("この間、当てはまるパケットはありませんでした") }];
   if (dropped > 0) out.push({ level: "warn", text: T`${n(dropped)} パケットを取りこぼしました`, why: T("通信が多く、キャプチャが追いつかなかったようです。下の数字、とくに再送は目安として見てください。") });
   split(s.silent, s.no_reply, c => c.no_reply, (mine, w, k) => mine
-    ? { level: "warn", text: T`${w} が返事をしませんでした（${k}）`, why: T`接続の要求は ${w} の NIC まで届いています。${w} の中のファイアウォールが黙って捨てた（drop）か、${w} が応答できない状態と考えられます。` }
-    : { level: "warn", text: T`${w} から返事がありませんでした（${k}）`, why: T("接続の要求は、このゲストから出ています。相手側か途中（PVE の FW を含む）で黙って捨てられた（drop）か、相手が止まっていると考えられます。") });
+    ? { level: "warn", text: T`${w} が SYN に何も返しませんでした（${k}）`, why: T`SYN は ${w} の NIC まで届いています。${w} の中のファイアウォールが捨てた（DROP）か、${w} が返せない状態と考えられます。` }
+    : { level: "warn", text: T`${w} から SYN への返信がありませんでした（${k}）`, why: T("SYN は、このゲストから出ています。相手側か途中（PVE の FW を含む）で捨てられた（DROP）か、相手が止まっていると考えられます。") });
   split(s.refusers, s.refused, c => c.refused, (mine, w, k) => mine
-    ? { level: "warn", text: T`${w} が RST を返して断りました（${k}）`, why: T`${w} の中で、そのポートを待ち受けているものがないか、${w} の中のファイアウォールが拒否したと考えられます。` }
-    : { level: "warn", text: T`${w} から RST が返り、断られました（${k}）`, why: T("相手がそのポートで待ち受けていないか、相手側や途中のファイアウォールが、拒否として RST を返したと考えられます。") });
-  if (s.unreach) out.push({ level: "warn", text: T`「届けられない」という知らせ（ICMP）が ${n(s.unreach)} 回ありました`, why: T("経路がないか、ポートが閉じているか、途中のファイアウォールが拒否を返していると考えられます。") });
+    ? { level: "warn", text: T`${w} が SYN に RST を返しました（${k}）`, why: T`${w} の中で、そのポートを待ち受けているものがないか、${w} の中のファイアウォールが拒否した（REJECT）と考えられます。` }
+    : { level: "warn", text: T`${w} から SYN に RST が返りました（${k}）`, why: T("相手がそのポートで待ち受けていないか、相手側や途中のファイアウォールが、拒否（REJECT）として RST を返したと考えられます。") });
+  if (s.unreach) out.push({ level: "warn", text: T`ICMP unreachable（届けられないという知らせ）が ${n(s.unreach)} 回ありました`, why: T("経路がないか、ポートが閉じているか、途中のファイアウォールが拒否を返していると考えられます。") });
   const lost = s.resent + s.late;
   if (lost && s.data) {
     const bad = lost / s.data >= 0.01, where = s.resent > s.late
@@ -103,10 +103,10 @@ function timeline(s: Stats): HTMLElement {
 // 会話の結果を、言葉と補足で。回数は、何の回数かが分かるように必ず単位を付ける
 export function outcome(c: Conv): { text: string; note: string; hot: boolean } {
   if (c.proto !== "TCP") return { text: "", note: "", hot: false };
-  if (c.no_reply) return { text: T("受けた側が何も返さず"), note: T`接続の要求 ${n(c.tries)} 回のうち ${n(c.no_reply)} 回。${c.rst_b ? "" : T("RST も返していない")}`, hot: true };
-  if (c.refused) return { text: T("受けた側が RST で拒否"), note: T`接続の要求 ${n(c.tries)} 回のうち ${n(c.refused)} 回`, hot: true };
+  if (c.no_reply) return { text: T("SYN に返信なし"), note: T`SYN ${n(c.tries)} 回のうち ${n(c.no_reply)} 回。${c.rst_b ? "" : T("RST も返していない")}`, hot: true };
+  if (c.refused) return { text: T("SYN に RST"), note: T`SYN ${n(c.tries)} 回のうち ${n(c.refused)} 回`, hot: true };
   const rst = [c.rst_a && T`始めた側が ${n(c.rst_a)} 回`, c.rst_b && T`受けた側が ${n(c.rst_b)} 回`].filter(Boolean).join(T("、"));
-  return { text: c.pending ? T("返事待ちのまま終了") : c.tries ? T("つながった") : T("途中から見た通信"), note: rst && T`RST を${rst}送った`, hot: false };
+  return { text: c.pending ? T("返信待ちのまま終了") : c.tries ? T("つながった") : T("途中から見た通信"), note: rst && T`RST を${rst}送った`, hot: false };
 }
 
 function table(s: Stats, name: Who["label"]): HTMLElement {

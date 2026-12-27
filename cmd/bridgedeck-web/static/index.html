@@ -26,13 +26,33 @@
   <canvas id="stage" role="img" aria-label="ゲストと通信相手の図。同じ内容を通信の一覧でも読めます"></canvas>
   <header>
     <h1>Bridgedeck</h1>
+    <span id="ver"></span>
     <span id="node"></span>
     <span id="status" role="status"></span>
-    <div id="modes" role="group" aria-label="図の種類"><button id="mode-float" type="button">トポロジー</button><button id="mode-deck" type="button">ブリッジ</button><button id="mode-map" type="button">地図</button></div>
+    <div id="tools"><div id="modes" role="group" aria-label="図の種類"><button id="mode-float" type="button">トポロジー</button><button id="mode-deck" type="button">ブリッジ</button><button id="mode-map" type="button">地図</button></div>
+    <div id="setbar"><span id="demomark" class="mark" hidden></span><span id="dnsmark" class="mark" hidden>DNS の名前</span><button id="setbtn" type="button" aria-label="設定" aria-expanded="false" aria-controls="settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M12 6.2a5.8 5.8 0 1 0 0 11.6a5.8 5.8 0 0 0 0-11.6z"/><path fill="none" stroke="currentColor" stroke-width="3.6" d="M12 2v3.4M12 18.6V22M2 12h3.4M18.6 12H22M4.93 4.93l2.4 2.4M16.67 16.67l2.4 2.4M4.93 19.07l2.4-2.4M16.67 7.33l2.4-2.4"/></svg></button></div></div>
   </header>
+  <section id="settings" role="dialog" aria-labelledby="settitle" tabindex="-1" hidden>
+    <div class="row"><h2 id="settitle">設定</h2><button id="setclose" type="button">閉じる</button></div>
+    <h3>この画面だけに効くもの</h3>
+    <div class="set"><label for="lang">表示の言語</label><select class="lang" id="lang"><option value="ja" lang="ja">日本語</option><option value="en" lang="en">English</option></select></div>
+    <div class="set">
+      <label for="demo">デモ用の表示</label><input id="demo" type="checkbox" role="switch" aria-describedby="demohelp">
+      <p id="demohelp">記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名、VM・CT の名前を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。</p>
+      <p id="demowarn" role="status" hidden></p>
+    </div>
+    <div id="dnsbox">
+      <h3>見ている全員に効くもの</h3>
+      <div class="set">
+        <label for="dns">DNS の応答から名前を表示</label><input id="dns" type="checkbox" role="switch" aria-describedby="dnshelp" disabled>
+        <p id="dnshelp">オンの間だけ、ゲストが受け取った DNS の応答から、名前と IP の対応をメモリに覚えます。オフにすると消えます。ゲストが前に調べて覚えている名前は、次に調べ直すまで出ません。</p>
+        <p id="dnserr" role="alert"></p>
+      </div>
+    </div>
+  </section>
   <footer>
   <ul id="legend">
-    <li class="guest">ゲスト</li><li class="lan">LAN の相手</li><li class="wan">外部の相手</li>
+    <li class="guest">ゲスト（大きさは CPU 使用率）</li><li class="wait">待ち（PSI）</li><li class="lan">LAN の相手</li><li class="wan">外部の相手</li>
   </ul>
   <ul id="maplegend" hidden><li class="from">外から始まった接続</li><li class="to">その他の外部との通信</li><li class="plain">位置は、IP から推定した国の中心です</li></ul>
   <small>© 2026 Zelogx</small>
@@ -50,6 +70,8 @@
     <div id="torow" hidden><dt id="toname"></dt><dd id="to"></dd></div>
     <div id="portrow"><dt hidden>NIC</dt><dd><ul id="ports" aria-label="NIC とつなぎ先、通信量"></ul></dd></div>
     <div id="allrow" hidden><dt>全体</dt><dd id="all"></dd></div>
+    <div id="hostrow" hidden><dt id="hostname"></dt><dd id="hostload"></dd></div>
+    <div id="waitrow" hidden><dt>待ち（PSI）</dt><dd id="hostwait"></dd></div>
     <div><dt>相手</dt><dd id="peers"></dd></div>
     <div><dt>その他（ARP、ほかのゲスト宛てなど）</dt><dd id="others"></dd></div>
   </dl>
@@ -61,8 +83,19 @@
   </div>
   <div class="col">
   <section id="exits" hidden>
-    <h2>インターネットへの出口</h2>
-    <ul id="exitlist"></ul>
+    <details id="exitbox">
+      <summary><h2>インターネットへの出口</h2><span id="exitsum"></span><span id="exitold" class="note" hidden>最近は確かめられていません</span></summary>
+      <ul id="exitlist"></ul>
+    </details>
+  </section>
+  <section id="lis">
+    <details id="lisbox">
+      <summary><h2>待ち受けているポート</h2><span id="lissum"></span><span id="liswan" class="note" hidden></span></summary>
+      <ul id="lislist"></ul>
+      <p id="lisrest" hidden></p>
+      <p id="lisempty">まだありません。ゲストが接続を受け入れると出ます</p>
+      <p>SYN に SYN-ACK を返した TCP のポートです。スキャンはしていないので、使われていないポートは出ません。オレンジ色は、外部の相手にも返したもの</p>
+    </details>
   </section>
   <section id="in">
     <div class="row"><h2>外から始まった接続</h2><span id="inbound"></span></div>
@@ -89,22 +122,11 @@
     </div>
     <ol id="inlist"></ol>
   </section>
-  <section id="dnsbox">
-    <label for="dns"><input id="dns" type="checkbox" role="switch" aria-describedby="dnshelp" disabled>DNS の応答から名前を表示</label>
-    <p id="dnshelp">オンの間だけ、ゲストが受け取った DNS の応答から、名前と IP の対応をメモリに覚えます。オフにすると消えます。ゲストが前に調べて覚えている名前は、次に調べ直すまで出ません。</p>
-    <p id="dnserr" role="alert"></p>
-  </section>
-  <section id="demobox">
-    <label for="demo"><input id="demo" type="checkbox" role="switch" aria-describedby="demohelp">デモ用の表示</label>
-    <p id="demohelp">記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。</p>
-    <p id="demowarn" role="status" hidden></p>
-  </section>
   <section id="me" hidden>
     <div class="row"><h2>ログイン中</h2><button id="logout" type="button">ログアウト</button></div>
     <p id="mename"></p>
     <details id="audit" hidden><summary>操作の記録</summary><p>web を起動してからの、直近 200 件です。すべての記録は、ホストの journal にあります</p><ol id="auditlist"></ol></details>
   </section>
-  <select class="lang" aria-label="Language / 言語"><option value="ja" lang="ja">日本語</option><option value="en" lang="en">English</option></select>
   <p id="about"><span id="version">Bridgedeck</span><a href="https://github.com/zelogx/bridgedeck" target="_blank" rel="noopener noreferrer">ソースコード（AGPL-3.0）</a></p>
   <p id="credit" hidden><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a><span id="built"></span></p>
   </div>

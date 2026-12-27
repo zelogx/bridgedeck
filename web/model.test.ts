@@ -291,11 +291,11 @@ test("統計から、まず見るところを言葉にする", () => {
   assert.deepEqual(f({ resent: 5 }).map(x => x.level), ["ok", "info"]);
   assert.deepEqual(f({ resent: 50 }).map(x => x.level), ["warn"]);
   // だれが返事をしなかったのか、だれが RST を返したのかを、名前で示す
-  assert.match(f({ no_reply: 2, silent: [{ ip: X, n: 2 }] })[0].text, /^x\.example から返事がありませんでした（2 回、TCP 22）/);
-  assert.match(f({ no_reply: 2, silent: [{ ip: C, n: 2 }] })[0].text, /^CT 1 が返事をしませんでした（2 回/);
+  assert.match(f({ no_reply: 2, silent: [{ ip: X, n: 2 }] })[0].text, /^x\.example から SYN への返信がありませんでした（2 回、TCP 22）/);
+  assert.match(f({ no_reply: 2, silent: [{ ip: C, n: 2 }] })[0].text, /^CT 1 が SYN に何も返しませんでした（2 回/);
   assert.deepEqual(f({ no_reply: 5, silent: [{ ip: C, n: 3 }, { ip: X, n: 2 }] }).map(x => x.text.slice(0, 4)), ["CT 1", "x.ex"]);
-  assert.match(f({ refused: 1, rst_b: 1, refusers: [{ ip: C, n: 1 }] })[0].text, /^CT 1 が RST を返して/);
-  assert.match(f({ refused: 1, rst_b: 1, refusers: [{ ip: X, n: 1 }] })[0].text, /^x\.example から RST が返り/);
+  assert.match(f({ refused: 1, rst_b: 1, refusers: [{ ip: C, n: 1 }] })[0].text, /^CT 1 が SYN に RST を返しました/);
+  assert.match(f({ refused: 1, rst_b: 1, refusers: [{ ip: X, n: 1 }] })[0].text, /^x\.example から SYN に RST が返りました/);
   assert.deepEqual(f({ tries: 1, refused: 1, rst_b: 1, refusers: [{ ip: X, n: 1 }] }).map(x => x.level), ["warn"]); // 断られた RST を、切断として重ねて数えない
   assert.match(f({}, 7)[0].text, /7 パケットを取りこぼし/);
   assert.equal(f({ pkts: 0 }).length, 1);
@@ -320,10 +320,10 @@ test("インターネットとの通信量は、向きと国で分け、LAN は�
 
 test("会話の結果は、何の回数かが分かるように書く", () => {
   const o = (x: Partial<Conv>) => outcome({ proto: "TCP", tries: 1, no_reply: 0, refused: 0, pending: 0, rst_a: 0, rst_b: 0, ...x } as Conv);
-  assert.deepEqual(o({ no_reply: 1 }), { text: "受けた側が何も返さず", note: "接続の要求 1 回のうち 1 回。RST も返していない", hot: true });
-  assert.equal(o({ refused: 1, rst_b: 1 }).text, "受けた側が RST で拒否");
+  assert.deepEqual(o({ no_reply: 1 }), { text: "SYN に返信なし", note: "SYN 1 回のうち 1 回。RST も返していない", hot: true });
+  assert.equal(o({ refused: 1, rst_b: 1 }).text, "SYN に RST");
   assert.deepEqual(o({ rst_a: 2 }), { text: "つながった", note: "RST を始めた側が 2 回送った", hot: false });
-  assert.equal(o({ pending: 1 }).text, "返事待ちのまま終了");
+  assert.equal(o({ pending: 1 }).text, "返信待ちのまま終了");
   assert.equal(o({ proto: "UDP" }).text, "");
 });
 
@@ -349,7 +349,7 @@ test("ICMP のエラーは、だれが何を拒否したかの文になり、時
   const m = two(), e = { vmid: 1, nic: "net0", dir: "in", from: "203.0.113.7", type: 3, code: 10, v6: false, dst: "9.9.9.9", proto: 6, dport: 4444, n: 1 };
   m.apply(delta(flow({ proto: 1, dir: "in", src: "203.0.113.7", dst: "10.0.0.1", sport: 0, dport: 0 })), 0);
   m.setIcmp([e, e], 0);
-  assert.deepEqual(m.icmpNotes("p203.0.113.7", 1000), ["203.0.113.7 が、9.9.9.9 の TCP 4444 宛てを、管理上の理由で拒否しました"]);
+  assert.deepEqual(m.icmpNotes("p203.0.113.7", 1000), ["203.0.113.7 が、9.9.9.9 の TCP 4444 宛てを、管理上の理由で拒否しました（ICMP admin prohibited）"]);
   assert.equal(m.nodes.get("p203.0.113.7")!.geo, "途中のルーター");
   assert.deepEqual(m.icmpNotes("p203.0.113.7", 60_000), []);
   assert.match(icmpMeaning({ type: 1, code: 4, v6: true }), /待ち受けていない/);
@@ -390,4 +390,82 @@ test("デモ用の表示は、自分の IP・名前・IPv6 だけを隠し、似
   assert.equal(k.apply("2001:db8:1:a1b0::9 と 2001:db8:1::/48 と 2001:db8:12::1 と 192.168.1.254"), "••••:••••:… と ••••:••••:… と 2001:db8:12::1 と 192.168.1.254");
   k.add({ ips: ["198.51.100.9"], names: ["admin@pve"], nets: [] }); // IP が変わっても、前のものを隠し続ける
   assert.equal(k.apply("203.0.113.5 198.51.100.9 admin@pve"), "•••.•••.•••.••• •••.•••.•••.••• （自分の名前）");
+});
+
+test("CPU は使えるコアに対する割合で出し、分からないときと古いときは出さない", () => {
+  const m = new Model();
+  m.setCpu([{ vmid: 100, used: 0.5 }, { vmid: 101, used: 4.2 }, { vmid: 102, used: 1 }], 1000);
+  assert.equal(m.load("g100", 1000), undefined); // コアの数がまだ届いていない
+  m.setGuests([{ vmid: 100, name: "web", cpus: 2 }, { vmid: 101, name: "db", cpus: 4 }, { vmid: 102, name: "x", cpus: 0 }, { vmid: 103, name: "y", cpus: 1 }]);
+  assert.deepEqual(m.load("g100", 1000), { part: 0.25, cpus: 2 });
+  assert.equal(m.load("g101", 1000)!.part, 1); // 100% を超えても、輪の大きさは 1 まで
+  assert.equal(m.load("g102", 1000), undefined);
+  assert.equal(m.load("g103", 1000), undefined);
+  assert.equal(m.load("p192.0.2.1", 1000), undefined);
+  assert.equal(m.load("g100", 20_000), undefined);
+  assert.deepEqual([m.guestName("g100"), m.guestName("g999"), m.guestName("p192.0.2.1")], ["web", "", ""]);
+});
+
+test("待ち受けポートは、いま動いているゲストの分を、外部に返したゲストから並べる", () => {
+  const m = new Model(), p = (port: number, wan = 0) => ({ port, first: 1, last: 2, wan, n: 3 });
+  m.setNics([1, 2, 3].map(vmid => ({ vmid, nic: "net0", name: `tap${vmid}i0`, kind: "tap" })), 0);
+  m.setListening([{ vmid: 1, ports: [p(22)] }, { vmid: 3, ports: [p(22), p(80, 9)] }, { vmid: 9, ports: [p(443, 9)] }]);
+  assert.deepEqual(m.listening().map(g => g.vmid), [3, 1]);
+  assert.deepEqual(m.listening("g1").map(g => g.vmid), [1]);
+  assert.deepEqual(m.listening("g2"), []);
+});
+
+test("最初の一覧にいたゲストは起動と見なさず、後から増えたものだけを入港にする", () => {
+  const m = new Model(), nic = (vmid: number) => ({ vmid, nic: "net0", name: `tap${vmid}i0`, kind: "tap" });
+  m.setNics([], 0); // ゲストが 1 台も動いていない
+  m.setNics([nic(1)], 10);
+  assert.deepEqual([...m.arrived.keys()], []);
+  m.setNics([nic(1), nic(2)], 20);
+  assert.deepEqual([...m.arrived], [["g2", 20]]);
+  m.setNics([nic(1)], 30);
+  assert.equal(m.arrived.size, 0);
+  m.setNics([nic(1), nic(2)], 40); // 止めて、また起動した
+  assert.deepEqual([...m.arrived], [["g2", 40]]);
+});
+
+test("ZeroWindow は、送った側から相手への線に付き、しばらくすると消える", () => {
+  const m = new Model(), z = (dir: "in" | "out", src: string, dst: string, o = {}) => flow({ vmid: 1, dir, src, dst, sport: 8125, dport: 40000, tcp_flags: { syn: 0, synack: 0, rst: 0, zwin: 3 }, ...o });
+  m.setNics([{ vmid: 1, nic: "net0", name: "tap1i0", kind: "tap" }], 0);
+  m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }], 0);
+  m.apply(delta(z("out", "10.0.0.1", "10.0.0.9")), 1000);
+  assert.deepEqual([...m.zeros.values()].map(x => [x.from, x.to]), [["g1", "p10.0.0.9"]]);
+  assert.ok(m.zero(["p10.0.0.9", "g1"], "TCP 8125", 1000)); // 一覧で左右が入れ替わっていても見つかる
+  assert.equal(m.zero(["g1", "p10.0.0.9"], "TCP 443", 1000), undefined);
+  assert.equal(m.zero(["g1", "p10.0.0.9"], "TCP 8125", 20_000), undefined);
+  m.apply(delta(z("in", "10.0.0.9", "10.0.0.1")), 30_000); // 相手が送った
+  assert.deepEqual([...m.zeros.values()].map(x => [x.from, x.to]), [["p10.0.0.9", "g1"]]);
+});
+test("待たされている割合は、一番大きいものを丸の色に使う", () => {
+  const m = new Model();
+  m.setCpu([{ vmid: 1, used: 1, wait_cpu: 52, wait_io: 3 }, { vmid: 2, used: 1 }], 0);
+  assert.deepEqual(m.wait("g1", 0), { cpu: 52, io: 3, mem: 0, max: 52 });
+  assert.equal(m.wait("g2", 0)!.max, 0);
+  assert.equal(m.wait("g1", 60_000), undefined);
+});
+
+test("入れ子の PVE どうしの corosync と VRRP は、線と一斉送信に名前で出る", () => {
+  const m = new Model(), n = (vmid: number) => ({ vmid, nic: "net0", name: `tap${vmid}i0`, kind: "tap", bridge: "vmbr0" });
+  m.setNics([n(13), n(14)], 0);
+  m.setNeighbors([{ vmid: 13, nic: "net0", ip: "10.0.0.13" }, { vmid: 14, nic: "net0", ip: "10.0.0.14" }], 0);
+  m.apply(delta(flow({ vmid: 13, src: "10.0.0.13", dst: "10.0.0.14", proto: 17, sport: 5405, dport: 5405 }), flow({ vmid: 13, src: "10.0.0.13", dst: "224.0.0.18", proto: 112, sport: 0, dport: 0 })), 1000);
+  assert.deepEqual([...m.edges.get("g13|g14")!.services.keys()], ["UDP 5405"]);
+  assert.deepEqual([...m.edges.get("cast|g13")!.services.keys()], ["VRRP"]);
+});
+
+test("待たされているゲストは、ホストの CPU の空きから、疑うところを分ける", () => {
+  const m = new Model(), host = (used: number) => ({ cpus: 2, used, mem_total: 1, mem_used: 0, wait_cpu: 50, wait_io: 0, wait_mem: 0 });
+  m.setCpu([{ vmid: 1, used: 1, wait_cpu: 50 }, { vmid: 2, used: 0, wait_io: 40 }, { vmid: 3, used: 0, wait_io: 12 }, { vmid: 4, used: 0, wait_cpu: 3 }], 0);
+  assert.equal(m.suspect("g1", 0), undefined); // ホストの値がまだない
+  m.setHost(host(1.02), 0); // ホストの PSI は高いが、CPU は空いている
+  assert.deepEqual(m.suspect("g1", 0), { kind: "limit" });
+  m.setHost(host(2), 0);
+  assert.deepEqual(m.suspect("g1", 0), { kind: "full" });
+  assert.deepEqual(m.suspect("g2", 0), { kind: "disk", others: 1 });
+  assert.equal(m.suspect("g4", 0), undefined);
+  assert.equal(m.host(60_000), undefined);
 });

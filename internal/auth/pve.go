@@ -10,14 +10,18 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
 const (
@@ -174,6 +178,54 @@ func seesAll(perms map[string]map[string]int) bool {
 		}
 	}
 	return true
+}
+
+// Guests は、node にある VM・CT の名前とコアの数。
+func (p *PVE) Guests(ctx context.Context, node string) ([]schema.Guest, error) {
+	var all []struct {
+		VMID       int
+		Name, Node string
+		MaxCPU     float64
+	}
+	if _, err := p.do(ctx, http.MethodGet, "/cluster/resources?type=vm", nil, &all); err != nil {
+		return nil, err
+	}
+	l := []schema.Guest{}
+	for _, g := range all {
+		if g.Node == node {
+			l = append(l, schema.Guest{VMID: g.VMID, Name: g.Name, CPUs: g.MaxCPU})
+		}
+	}
+	slices.SortFunc(l, func(a, b schema.Guest) int { return a.VMID - b.VMID })
+	return l, nil
+}
+
+var netKey = regexp.MustCompile(`^net([0-9]+)$`)
+
+// Bridges は、VM・CT の設定にある、NIC の番号 → つなぎ先のブリッジ。kind は tap か veth。
+func (p *PVE) Bridges(ctx context.Context, node, kind string, vmid int) (map[string]string, error) {
+	typ := map[string]string{"tap": "qemu", "veth": "lxc"}[kind]
+	if typ == "" {
+		return nil, errors.New("unknown kind of NIC")
+	}
+	var conf map[string]any
+	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/%s/%d/config?current=1", url.PathEscape(node), typ, vmid), nil, &conf); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for k, v := range conf {
+		m := netKey.FindStringSubmatch(k)
+		s, ok := v.(string)
+		if m == nil || !ok {
+			continue
+		}
+		for _, f := range strings.Split(s, ",") {
+			if b, ok := strings.CutPrefix(f, "bridge="); ok {
+				out[m[1]] = b
+			}
+		}
+	}
+	return out, nil
 }
 
 type Realm struct {

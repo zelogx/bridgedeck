@@ -7,6 +7,7 @@ if [ "${1:-}" = --lang ] && [ $# -ge 2 ]; then BD_LANG=$2; shift 2; fi
 D=/etc/bridgedeck; L=/usr/lib/bridgedeck; GEO=/var/lib/bridgedeck/geo
 . $L/lang.sh
 . $L/cleanup.sh
+. $L/sink.sh
 export LC_ALL=C.UTF-8
 
 usage() {
@@ -24,6 +25,11 @@ usage() {
   cert       証明書を作り直す（期限が近ければ自動で行う）
   block enable|disable|list|clear
              相手を止める機能を使う・やめる、止めているものを見る・すべて外す（既定では使わない）
+  sink create|status|remove
+             外から来る接続を見るための、受け皿の CT を作る・確かめる・消す（ルーターの DMZ を向ける先）
+      --ip IP/長さ         空いている IP（例: 192.168.1.250/24）
+      --gateway・--bridge・--vmid・--storage  自動で決まらないときに指定
+      --yes                確認を省く
   uninstall  すべて消す（--yes で確認を省く）
   version
 表示の言語は、bridgedeck --lang ja|en <コマンド> で選べる
@@ -42,6 +48,12 @@ Usage: bridgedeck <command>
   cert       renew the certificate (done automatically before it expires)
   block enable|disable|list|clear
              turn blocking on or off, list what is blocked, or remove all blocks (off by default)
+  sink create|status|remove
+             create, check or remove a small container to point the DMZ of your router at,
+             to see connections from the Internet
+      --ip IP/PREFIX       a free IP (example: 192.168.1.250/24)
+      --gateway, --bridge, --vmid, --storage  if they cannot be found automatically
+      --yes                skip the question
   uninstall  remove everything (--yes skips the question)
   version
 Choose the language with: bridgedeck --lang ja|en <command>
@@ -231,6 +243,7 @@ uninstall() {
   if [ "${1:-}" != --yes ]; then
     [ -t 0 ] || die "$(t "確認を省くには --yes を付けてください" "Add --yes to skip the question")"
     t "Bridgedeck と、数え続けた記録、キャプチャ、設定、PVE に作ったユーザー・トークン・グループを消します。元に戻せません。" "This removes Bridgedeck, its records, captures and settings, and the user, token and groups it created in PVE. It cannot be undone."
+    [ ! -f "$SINK" ] || t "受け皿の CT も消します。先にルーターの DMZ を外してください。" "The sink container is removed too. Turn off the DMZ in your router first."
     read -r -p "$(t "消しますか？ [y/N]" "Remove? [y/N]") " a; [[ $a =~ ^[Yy] ]] || { t "やめました" "Cancelled"; return 0; }
   fi
   dpkg --purge bridgedeck
@@ -248,7 +261,7 @@ main() {
   [ "$(id -u)" = 0 ] || die "$(t "root で実行してください" "Run this as root")"
   umask 022
   case $c in
-    setup|status|cert|block|uninstall) "$c" "$@";;
+    setup|status|cert|block|sink|uninstall) "$c" "$@";;
     geo) need_setup; get_geo; systemctl try-restart bridgedeck-web.service;;
     *) usage >&2; return 2;;
   esac

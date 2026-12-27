@@ -115,6 +115,7 @@ func run(guests map[int]bool, interval time.Duration, limit int, socket string) 
 		}
 	}
 
+	names := map[string]string{} // web から教わった、NIC のつなぎ先（Open vSwitch 用）
 	sync := func() {
 		defer syncExits()
 		nics, err := nic.Find(guests)
@@ -122,6 +123,7 @@ func run(guests map[int]bool, interval time.Duration, limit int, socket string) 
 			log.Print("listing NICs: ", err)
 			return
 		}
+		nic.Name(nics, names)
 		changed := false
 		c.Sync(nics, func(what string, n nic.NIC, err error) {
 			if err != nil {
@@ -176,6 +178,11 @@ func run(guests map[int]bool, interval time.Duration, limit int, socket string) 
 		case <-slow.C:
 			syncExits()
 		case r := <-requests:
+			if r.Type == "bridges.set" {
+				names = r.Data.Bridges
+				sync()
+				continue
+			}
 			if err := c.SetDNS(r.Data.Enabled); err != nil {
 				log.Print("learning names from DNS replies: failed: ", err)
 			} else {

@@ -3,22 +3,38 @@
 
 // Canvas 2D での描画と、丸の配置。
 import { T } from "./i18n";
-import { hide } from "./demo";
+import { hide, on as demo } from "./demo";
 import { WorldMap } from "./map";
-import { Edge, Exit, GNode, Kind, Loop, Model, Port } from "./model";
+import { Edge, Exit, GNode, Kind, Loop, Model, Port, Suspect, Zero, ZERO_TTL } from "./model";
 
 const TAU = Math.PI * 2;
 export const COLOR: Record<Kind, string> = { guest: "#4de1c1", lan: "#8fa8ff", wan: "#ff9d5c", cast: "#8793a8", rest: "#8793a8" };
 export const LOST = "#ff5d6e";
+export const ZERO = "#f29bff"; // ZeroWindow
+// 待たされている割合（%）→ 丸の色。5% までは緑のまま、30% で黄、60% 以上で赤
+const HEAT: [number, number[]][] = [[5, [77, 225, 193]], [30, [255, 214, 77]], [60, [255, 70, 82]]];
+export function heat(wait: number): string {
+  const i = HEAT.findIndex(([at]) => wait <= at);
+  if (i === 0) return COLOR.guest;
+  const [, last] = HEAT[HEAT.length - 1];
+  if (i < 0) return `rgb(${last.join(",")})`;
+  const [a, from] = HEAT[i - 1], [b, to] = HEAT[i], k = (wait - a) / (b - a);
+  return `rgb(${from.map((c, n) => Math.round(c + (to[n] - c) * k)).join(",")})`;
+}
 
 // 長い名前は、組織が分かる後ろの側を残す
 // 縮めると隠す相手だと分からなくなるので、先に隠す
 export const short = (raw: string, max = 30, head = false, s = hide(raw)) => s.length <= max ? s : head ? `${s.slice(0, max - 6)}…${s.slice(-5)}` : `…${s.slice(1 - max)}`;
 
+const SAIL = 2600, STAY = 6000; // 入港にかける時間と、「起動しました」を出しておく時間（ミリ秒）
+interface Ghost { x: number; y: number; r: number; label: string; at: number }
 interface Body { x: number; y: number; vx: number; vy: number; r: number; phase: number; born: number }
 
 // 1Gbps で 1。小さな通信（ping など）も見えるように、下限を設ける
 const level = (bps: number) => bps <= 0 ? 0 : Math.min(1.15, Math.max(0.16, (Math.log10(bps) - 3) / 6));
+// CPU の使用率は、面積の増え方に近くなるように平方根で大きさにする。低い使用率でも違いが見える
+const grow = (part: number) => Math.sqrt(part);
+export const percent = (part: number) => `${part > 0 && part < 0.01 ? "<1" : Math.round(part * 100)}%`;
 const hash = (s: string) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0) / 2 ** 32; };
 
 const EXIT_NAME = "600 12.5px system-ui, sans-serif", EXIT_IP = "12px ui-monospace, 'SF Mono', Consolas, monospace";
@@ -44,6 +60,8 @@ export class View {
   mode: Mode = "float";
   private world: WorldMap;
   private decks: Deck[] = [];
+  private ghosts: Ghost[] = []; // 止まって、出ていくゲスト
+  private moored = new Map<string, Point>(); // 入港の途中の、本来の位置
   private quiet = new Set<string>(); // 名前を省く丸（相手が多いとき）
   selected: string | null = null;
   private hover: string | null = null;
@@ -98,8 +116,70 @@ export class View {
       this.world.draw(this.g, this.w, this.h, this.time, this.still.matches, this.hover ?? this.selected);
       return;
     }
+    for (const [id, p] of this.moored) { const b = this.bodies.get(id); if (b) { b.x = p.x; b.y = p.y; } }
+    this.moored.clear();
     if (this.mode === "deck") this.deckLayout(dt); else { this.quiet.clear(); this.layout(dt); }
+    this.sail();
     this.draw(dt);
+  }
+
+  // なくなった丸を片付ける。ゲストなら、出ていく様子を残す
+  private sweep(): void {
+    for (const [id, b] of this.bodies) {
+      if (this.model.nodes.has(id)) continue;
+      if (id[0] === "g") this.ghosts.push({ x: b.x, y: b.y, r: b.r, label: this.labels.get(id) ?? "", at: performance.now() });
+      this.bodies.delete(id); this.labels.delete(id);
+    }
+    for (const n of this.model.nodes.values()) if (n.kind === "guest") this.labels.set(n.id, n.label);
+  }
+  private labels = new Map<string, string>();
+
+  // 起動したゲストは、画面の左の外から入ってきて、いつもの場所に着く
+  private sail(): void {
+    if (this.still.matches) return;
+    for (const [id, at] of this.model.arrived) {
+      const b = this.bodies.get(id), t = (performance.now() - at) / SAIL;
+      if (!b || t >= 1) continue;
+      this.moored.set(id, { x: b.x, y: b.y });
+      const e = 1 - (1 - t) ** 3; // だんだん遅くなって着く
+      b.y += Math.sin(t * Math.PI) * -34; b.x = -60 + (b.x + 60) * e;
+    }
+  }
+
+  // 入港の航跡と、着いたときの波紋。出港は、縮みながら右へ消える
+  private harbor(): void {
+    const { g } = this, now = performance.now(), text = (s: string, x: number, y: number, a: number, c: string) => {
+      g.globalAlpha = a; g.font = "600 13px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#070b14";
+      g.strokeText(s, x, y); g.fillStyle = c; g.fillText(s, x, y);
+    };
+    for (const [id, at] of this.model.arrived) {
+      const b = this.bodies.get(id), age = now - at, t = age / SAIL;
+      if (!b || age > STAY) continue;
+      if (!this.still.matches) {
+        g.strokeStyle = g.fillStyle = COLOR.guest;
+        if (t < 1) {
+          const w = g.createLinearGradient(Math.max(0, b.x - 420), 0, b.x, 0);
+          w.addColorStop(0, "rgba(77,225,193,0)"); w.addColorStop(1, "rgba(77,225,193,.55)");
+          g.globalAlpha = 1 - t * 0.6; g.strokeStyle = w; g.lineCap = "round";
+          for (const k of [-1, 1]) { // 八の字に広がる航跡
+            g.lineWidth = 2; g.beginPath(); g.moveTo(b.x - b.r * 0.4, b.y + k * b.r * 0.8); g.lineTo(b.x - 60 - 360 * (1 - t), b.y + k * (b.r + 22 + 46 * (1 - t))); g.stroke();
+          }
+        } else for (const lag of [0, 260, 520]) {
+          const k = (age - SAIL - lag) / 1300;
+          if (k <= 0 || k >= 1) continue;
+          g.strokeStyle = COLOR.guest; g.globalAlpha = 0.7 * (1 - k); g.lineWidth = 2; g.beginPath(); g.arc(b.x, b.y, b.r + 70 * k, 0, TAU); g.stroke();
+        }
+      }
+      if (t >= 1 || this.still.matches) text(T("起動しました"), b.x, b.y - b.r - 16, Math.min(1, (STAY - age) / 800), "#a8f5e2");
+    }
+    this.ghosts = this.ghosts.filter(o => now - o.at < 2400);
+    for (const o of this.ghosts) {
+      const t = (now - o.at) / 2400, x = o.x + (this.still.matches ? 0 : 90 * t * t), r = o.r * (1 - 0.6 * t);
+      g.globalAlpha = 0.8 * (1 - t); g.lineWidth = 2; g.strokeStyle = COLOR.rest; g.setLineDash([4, 5]);
+      g.beginPath(); g.arc(x, o.y, r, 0, TAU); g.stroke(); g.setLineDash([]);
+      text(T`${o.label} が止まりました`, x, o.y + o.r + 16, 1 - t * t, "#b7c2d6");
+    }
+    g.globalAlpha = 1;
   }
 
   // 一番上がインターネット、その下にブリッジごとの段。丸はそれぞれの段に置く
@@ -131,7 +211,7 @@ export class View {
     guests.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     guests.forEach((g, i) => {
       const on = [...new Set((ports.get(g.id) ?? []).map(p => p.bridge || T("不明")))].map(b => deck.get(b)!);
-      const y = on.reduce((t, d) => t + d.y + d.h * 0.4, 0) / (on.length || 1);
+      const y = on.reduce((t, d) => t + d.y + d.h * 0.33, 0) / (on.length || 1);
       spots.set(g.id, { x: 190 + (this.w - 330) * (i + 0.5) / guests.length, y: on.length ? y : this.h / 2 });
     });
     for (const [id, ids] of rows) {
@@ -147,7 +227,7 @@ export class View {
     const outer = [...rows.get("net") ?? []].sort((a, b) => nodes.get(b)!.bps - nodes.get(a)!.bps);
     const loops = new Set([...this.model.loops.values()].flatMap(l => [l.x, l.y]));
     this.quiet = new Set(outer.length > 14 ? outer.slice(8).filter(id => !loops.has(id)) : []);
-    for (const id of this.bodies.keys()) if (!nodes.has(id)) this.bodies.delete(id);
+    this.sweep();
     const k = 1 - Math.exp(-dt * 4);
     for (const nd of nodes.values()) {
       const s = spots.get(nd.id)!, lv = level(nd.bps);
@@ -156,9 +236,15 @@ export class View {
       const float = this.still.matches ? 0 : 3;
       b.x += (s.x + Math.cos(this.time * 0.6 + b.phase) * float - b.x) * k;
       b.y += (s.y + Math.sin(this.time * 0.5 + b.phase) * float - b.y) * k;
-      b.r += ((nd.kind === "guest" ? 22 + 10 * lv : 6 + 9 * lv) - b.r) * Math.min(1, dt * 3);
+      b.r += ((nd.kind === "guest" ? 22 + 14 * this.weight(nd) : 6 + 9 * lv) - b.r) * Math.min(1, dt * 3);
       b.vx = b.vy = 0;
     }
+  }
+
+  // ゲストの丸の大きさ（0〜1）。CPU の使用率で決め、分からなければ通信量で決める
+  private weight(n: GNode): number {
+    const l = this.model.load(n.id, performance.now());
+    return l ? grow(l.part) : Math.min(1, level(n.bps));
   }
 
   private drawDecks(): void {
@@ -213,7 +299,7 @@ export class View {
     const { nodes, edges } = this.model;
     const cx = this.w / 2, cy = this.h / 2, R = Math.min(this.w, this.h) / 2;
     const sx = Math.min(1.7, Math.max(1, this.w / this.h)); // 横長の画面では横に広げる
-    for (const id of this.bodies.keys()) if (!nodes.has(id)) this.bodies.delete(id);
+    this.sweep();
     const guests = [...nodes.values()].filter(n => n.kind === "guest").length;
     for (const n of nodes.values()) {
       if (this.bodies.has(n.id)) continue;
@@ -223,7 +309,7 @@ export class View {
     const list = [...nodes.values()].map(n => ({ n, b: this.bodies.get(n.id)! }));
     for (const { n, b } of list) {
       const lv = level(n.bps), guest = n.kind === "guest";
-      const size = guest ? 24 + 14 * lv : 6 + 15 * lv;
+      const size = guest ? 24 + 20 * this.weight(n) : 6 + 15 * lv;
       b.r += (size - b.r) * Math.min(1, dt * 3);
       const want = guest ? (guests > 1 ? 0.24 : 0) : 0.82 - 0.24 * lv;
       const dx = (b.x - cx) / sx, dy = b.y - cy, dist = Math.hypot(dx, dy) || 1;
@@ -278,6 +364,8 @@ export class View {
     for (const e of this.model.edges.values()) this.edge(e, dt, !rel || rel.edges.has(e.id));
     this.ripples(focus);
     g.globalCompositeOperation = "source-over";
+    for (const z of this.model.zeros.values()) this.zero(z, !rel || rel.nodes.has(z.from) && rel.nodes.has(z.to));
+    g.globalCompositeOperation = "source-over";
     if (this.mode === "deck") this.drawExits();
     const now = performance.now();
     for (const p of this.model.paths.values()) {
@@ -288,13 +376,15 @@ export class View {
     for (const l of this.model.loops.values()) this.loop(l, !rel || rel.nodes.has(l.a) && rel.nodes.has(l.b));
     const routers = new Set([...this.model.paths.values()].map(p => p.via));
     for (const n of this.model.nodes.values()) this.node(n, !rel || rel.nodes.has(n.id), routers.has(n.id));
+    this.zeroTags();
+    this.harbor();
     for (const t of this.apex.values()) {
       g.font = "600 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round";
       g.globalAlpha = t.alpha; g.lineWidth = 5; g.strokeStyle = "#070b14"; g.strokeText(t.text, t.x, t.y);
       g.fillStyle = t.color; g.fillText(t.text, t.x, t.y); g.globalAlpha = 1;
     }
     const at = focus ? this.bodies.get(focus) : undefined;
-    if (at) this.portLabels(at, this.model.ports.get(focus!) ?? []);
+    if (at) this.portLabels(at, this.model.ports.get(focus!) ?? [], this.model.load(focus!, now), this.model.wait(focus!, now), this.model.suspect(focus!, now));
   }
 
   // 一斉送信が、同じブリッジのゲストへ広がる様子。届くはずの範囲で、量は表さない
@@ -364,6 +454,34 @@ export class View {
     g.globalAlpha = 1;
   }
 
+  // ZeroWindow。送った側から相手へ、いつもの線の上に別の色で重ねる
+  private zero(z: Zero, lit: boolean): void {
+    const e = this.model.edges.get(z.from < z.to ? `${z.from}|${z.to}` : `${z.to}|${z.from}`), a = this.bodies.get(z.from), b = this.bodies.get(z.to);
+    const age = performance.now() - z.at;
+    if (!e || !a || !b || age > ZERO_TTL) return;
+    const { g } = this, via = this.exit(e), c = bend(a, b, via && { x: via.x + (z.from === e.b ? 4 : -4), y: via.y }), fade = Math.min(1, (ZERO_TTL - age) / 1500) * (lit ? 1 : 0.18);
+    g.strokeStyle = g.fillStyle = ZERO; g.lineCap = "butt"; g.lineWidth = 2.6; g.globalAlpha = 0.85 * fade;
+    g.setLineDash([10, 6]); g.lineDashOffset = this.still.matches ? 0 : -this.time * 26;
+    g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(c[0], c[1], b.x, b.y); g.stroke(); g.setLineDash([]); g.lineDashOffset = 0;
+    g.globalAlpha = 1;
+    // 札は、出口の箱を避けて送った側に寄せる。丸の間に入らないときは、丸の上に出す
+    let [x, y] = along(a, b, via ? 0.2 : 0.5, c);
+    if (Math.hypot(b.x - a.x, b.y - a.y) - a.r - b.r < 100) y = Math.min(a.y - a.r, b.y - b.r) - 16;
+    this.tags.push({ x, y, fade });
+  }
+  private tags: { x: number; y: number; fade: number }[] = [];
+  private zeroTags(): void {
+    const { g } = this;
+    g.font = "600 13px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    const w = g.measureText("ZeroWindow").width + 14;
+    for (const { x, y, fade } of this.tags) {
+      g.globalAlpha = fade; g.strokeStyle = ZERO; g.lineWidth = 1.2;
+      g.beginPath(); g.roundRect(x - w / 2, y - 11, w, 22, 5); g.fillStyle = "#1d1230"; g.fill(); g.stroke();
+      g.fillStyle = ZERO; g.fillText("ZeroWindow", x, y + 0.5);
+    }
+    this.tags = []; g.globalAlpha = 1;
+  }
+
   // ルーターに入って出てこない通信。赤い粒が届いて、そこで消える
   private lost(p: { id: string; from: string; via: string }, lit: boolean): void {
     const from = this.bodies.get(p.from), to = this.bodies.get(p.via);
@@ -431,17 +549,21 @@ export class View {
     g.globalAlpha = 1;
   }
 
-  // 選んだ（重ねた）ゲストの NIC とつなぎ先。普段は出さない
-  private portLabels(b: Body, ports: Port[]): void {
+  // 選んだ（重ねた）ゲストの CPU、NIC とつなぎ先。普段は出さない
+  private portLabels(b: Body, ports: Port[], load?: { part: number; cpus: number }, wait?: { cpu: number; io: number; mem: number; max: number }, why?: Suspect): void {
     if (!ports.length) return;
-    const { g } = this, h = 24, rows = ports.slice(0, 6);
+    const { g } = this, h = 24;
     g.font = "12.5px ui-monospace, 'SF Mono', Consolas, monospace"; g.textBaseline = "middle"; g.textAlign = "left";
-    const text = rows.map(p => `${p.nic} → ${p.bridge || T("不明")}${p.firewall ? T("（FW）") : ""}`);
+    const text = ports.slice(0, 6).map(p => `${p.nic} → ${p.bridge || T("不明")}${p.firewall ? T("（FW）") : ""}`);
+    if (why) text.unshift(why.kind === "disk" ? T`→ ほかの ${why.others} 台もディスクを待っています。ホストのディスクの混雑かもしれません`
+      : why.kind === "full" ? T("→ ホスト全体の CPU が埋まっています") : T("→ ホストの CPU には空きがあります。コア数か上限の不足かもしれません"));
+    if (wait && wait.max >= 1) text.unshift(T`待ち: CPU ${Math.round(wait.cpu)}%、ディスク ${Math.round(wait.io)}%、メモリ ${Math.round(wait.mem)}%`);
+    if (load) text.unshift(T`CPU ${percent(load.part)}（${load.cpus} コア）`);
     const w = Math.max(...text.map(t => g.measureText(t).width)) + 20;
     const right = b.x + b.r + 16 + w < this.w;
-    const x = right ? b.x + b.r + 16 : b.x - b.r - 16 - w, y = b.y - rows.length * h / 2;
+    const x = right ? b.x + b.r + 16 : b.x - b.r - 16 - w, y = b.y - text.length * h / 2;
     g.fillStyle = "rgba(9,15,28,.92)"; g.strokeStyle = "#2f4a5e"; g.lineWidth = 1;
-    g.beginPath(); g.rect(x, y, w, rows.length * h); g.fill(); g.stroke();
+    g.beginPath(); g.rect(x, y, w, text.length * h); g.fill(); g.stroke();
     g.fillStyle = "#d6e2f5";
     text.forEach((t, i) => g.fillText(t, x + 10, y + h * (i + 0.5)));
   }
@@ -449,7 +571,7 @@ export class View {
   private node(n: GNode, lit: boolean, router: boolean): void {
     const b = this.bodies.get(n.id);
     if (!b) return;
-    const { g } = this, c = COLOR[n.kind], guest = n.kind === "guest";
+    const { g } = this, guest = n.kind === "guest", c = guest ? heat(this.model.wait(n.id, performance.now())?.max ?? 0) : COLOR[n.kind];
     const alpha = Math.min(1, (this.time - b.born) * 1.5) * (lit ? 1 : 0.25);
     g.globalAlpha = alpha;
     g.beginPath(); g.arc(b.x, b.y, b.r, 0, TAU);
@@ -467,9 +589,12 @@ export class View {
     };
     const mono = "ui-monospace, 'SF Mono', Consolas, monospace";
     text(short(n.label), b.y + b.r + 14, guest ? "600 15px system-ui, sans-serif" : `12px ${mono}`, guest ? "#f0f6ff" : "#c3cee0");
+    const name = guest && !demo ? this.model.guestName(n.id) : "", load = guest ? this.model.load(n.id, performance.now()) : undefined, base = b.y + b.r + (name ? 48 : 31);
+    if (load) { g.font = "600 13px system-ui, sans-serif"; g.fillStyle = "#d9fff5"; g.fillText(percent(load.part), b.x, b.y + 0.5); }
+    if (name) text(short(name, 24, true), b.y + b.r + 31, "13px system-ui, sans-serif", "#b9d3ea");
     const stopping = guest ? this.model.blockCount(Number(n.id.slice(1))) : 0;
     if (stopping) text(T`${stopping} 件を止めています`, b.y - b.r - 13, "600 12px system-ui, sans-serif", "#ff9aa5");
-    if (n.sub) text(n.sub, b.y + b.r + (guest ? 31 : 29), `12px ${mono}`, "#93a2ba");
+    if (n.sub) text(n.sub, guest ? base : b.y + b.r + 29, `12px ${mono}`, "#93a2ba");
     if (n.geo) text(short(n.geo, 26, true), b.y + b.r + (n.sub ? 44 : 29), "11.5px system-ui, sans-serif", "#b39a86");
     g.globalAlpha = 1;
   }
