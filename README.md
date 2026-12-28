@@ -6,6 +6,10 @@ A live view of the network traffic on Proxmox VE, in your browser. Nothing is in
 
 ![Bridgedeck showing live traffic between guests, bridges and the Internet](assets/bridges.webp)
 
+**Watch the video (99 seconds)**: an AI finds out why a connection fails, and fixes it after you say yes.
+
+[![Where did it stop? Bridgedeck for Proxmox VE, on YouTube](assets/video.webp)](https://youtu.be/7QA3JJRnLBY)
+
 | Why a connection fails | World map |
 | --- | --- |
 | ![Diagnosis of a failed connection](assets/diagnose-en.png) | ![World map](assets/map-en.png) |

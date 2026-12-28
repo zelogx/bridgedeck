@@ -6,6 +6,10 @@ Proxmox VE の通信を、ブラウザで見る道具です。VM・CT の中に�
 
 ![ゲスト、ブリッジ、インターネットの間の通信が動いて見える Bridgedeck の画面](assets/bridges.webp)
 
+**動画（99 秒）**: つながらない原因を AI が見つけ、人が承認すると直すところまで。
+
+[![YouTube の紹介動画](assets/video.webp)](https://youtu.be/7QA3JJRnLBY)
+
 | つながらない通信の診断 | 地図 |
 | --- | --- |
 | ![つながらない通信の診断](assets/diagnose-ja.png) | ![地図](assets/map-ja.png) |
