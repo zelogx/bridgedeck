@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Proxmox VE の通信を、ブラウザで見る道具です。VM・CT の中には何も入れません。
+Proxmox VE のネットワークを、ブラウザの中で動く図にします。ブリッジ、VNet、VM、CT の間を、通信が流れていく様子が見えます。VM・CT の中には何も入れません。
 
 ![ゲスト、ブリッジ、インターネットの間の通信が動いて見える Bridgedeck の画面](assets/bridges.webp)
 

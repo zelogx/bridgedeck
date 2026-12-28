@@ -2,7 +2,7 @@
 
 [日本語](README_jp.md)
 
-A live view of the network traffic on Proxmox VE, in your browser. Nothing is installed inside your VMs or containers.
+See your Proxmox VE network as a live, animated map in your browser: bridges, VNets, VMs and containers, with the traffic flowing between them. Nothing is installed inside your guests.
 
 ![Bridgedeck showing live traffic between guests, bridges and the Internet](assets/bridges.webp)
 
