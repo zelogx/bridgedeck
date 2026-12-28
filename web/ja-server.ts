@@ -3,6 +3,8 @@
 
 // サーバーから来る文（英語）の日本語。ここにないものは、英語のまま出る。
 export const JA: Record<string, string> = {
+  "AI connection created": "AI の接続を作成",
+  "AI connection removed": "AI の接続を取り消し",
   "cannot read the request": "依頼を読めない",
   "malformed request": "依頼の形がおかしい",
   "that NIC is not covered or does not exist now": "その NIC は対象ではないか、いまはない",

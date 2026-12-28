@@ -47,7 +47,7 @@ export function start(): void {
       const s = n.nodeValue!.trim();
       if (EN[s] !== undefined) n.nodeValue = tr(lang, s, []);
     }
-    for (const e of document.querySelectorAll("[aria-label]")) e.setAttribute("aria-label", tr(lang, e.getAttribute("aria-label")!, []));
+    for (const k of ["aria-label", "title", "placeholder"]) for (const e of document.querySelectorAll(`[${k}]`)) e.setAttribute(k, tr(lang, e.getAttribute(k)!, []));
   }
   for (const s of document.querySelectorAll<HTMLSelectElement>("select.lang")) {
     s.value = lang;

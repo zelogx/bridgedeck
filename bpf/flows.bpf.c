@@ -8,8 +8,8 @@ struct flow_val {
 	__u64 pkts;  /* GSO でまとめられたものは分けて数える */
 	__u32 syn, synack, rst;
 	__u32 isn; /* 最後に見た SYN（SYN-ACK）の SEQ。NAT の前後の突き合わせに使う */
-	__u32 zwin; /* ZeroWindow。RST と SYN のウィンドウは意味が違うので除く */
-	__u32 pad;
+	__u32 zwin; /* ZeroWindow。RST と SYN のウィンドウは意味が違うので除く。相手が FIN を送った後のものも除く */
+	__u32 fin; /* この向きに FIN が流れた。同じポートの組で次の接続が始まる（SYN）と 0 に戻す */
 };
 
 struct nic_key { __u32 ifindex, dir; };
@@ -180,6 +180,54 @@ SEPARATE int learn_arp(struct __sk_buff *skb)
 	return 0;
 }
 
+/* ゲストが ARP で聞いた相手と、その返事。返事がなければ、ゲストは IP のパケットを送れないので、フローには何も出ない。
+ * first: 前の返事の後、最初に聞いた時刻。answered: 相手からの ARP が届いた時刻。n: first から聞いた回数 */
+struct ask_key { __u32 ifindex; __be32 ip; };
+struct ask_val { __u64 first, last, answered; __u32 n, pad; };
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 2048);
+	__type(key, struct ask_key);
+	__type(value, struct ask_val);
+} bd_asks SEC(".maps");
+
+SEPARATE int learn_ask(struct __sk_buff *skb, __u32 dir)
+{
+	struct { __be16 hrd, pro; __u8 hln, pln; __be16 op; __u8 sha[6]; __u8 spa[4]; __u8 tha[6]; __u8 tpa[4]; } arp;
+	__u32 off, from;
+	if (parse_l2(skb, &off) != bpf_htons(ETH_P_ARP) || bpf_skb_load_bytes(skb, off, &arp, sizeof(arp)) < 0)
+		return 0;
+	if (arp.pro != bpf_htons(ETH_P_IP) || arp.hln != 6 || arp.pln != 4)
+		return 0;
+	struct ask_key k = { .ifindex = skb->ifindex };
+	__u64 now = bpf_ktime_get_ns();
+	__builtin_memcpy(&from, arp.spa, 4);
+	__builtin_memcpy(&k.ip, dir ? arp.spa : arp.tpa, 4);
+	if (!from || !k.ip)
+		return 0;
+	struct ask_val *v = bpf_map_lookup_elem(&bd_asks, &k);
+	if (dir) { /* 相手から何か届けば、いることが分かる。聞いていない相手は覚えない */
+		if (v)
+			v->answered = now;
+		return 0;
+	}
+	if (arp.op != bpf_htons(1) || from == k.ip) /* 自分の IP を知らせるものは除く */
+		return 0;
+	if (!v) {
+		struct ask_val one = { .first = now, .last = now, .n = 1 };
+		bpf_map_update_elem(&bd_asks, &k, &one, BPF_ANY);
+		return 0;
+	}
+	if (v->answered >= v->first) {
+		v->first = now;
+		v->n = 1;
+	} else {
+		v->n++;
+	}
+	v->last = now;
+	return 0;
+}
+
 /* 届けられなかった通信についての ICMP。中に入っている元のパケットの宛先を読む。collector が読むたびに消す */
 struct icmp_key {
 	__u8 from[16];
@@ -225,6 +273,22 @@ SEPARATE int learn_icmp(struct __sk_buff *skb, struct flow_key *k, struct l4_inf
 	else
 		bpf_map_update_elem(&bd_icmps, &e, &one, BPF_ANY);
 	return 0;
+}
+
+/* 逆向きに FIN が流れたか。相手はもう送り終えているので、その後の ZeroWindow は「止めて」の意味にならない。
+ * Windows は、閉じ終わった接続の最後の ACK を、ウィンドウ 0 で返すことがある */
+SEPARATE int peer_done(struct flow_key *k)
+{
+	if (!k)
+		return 0;
+	struct flow_key r = *k;
+	__builtin_memcpy(r.src, k->dst, 16);
+	__builtin_memcpy(r.dst, k->src, 16);
+	r.sport = k->dport;
+	r.dport = k->sport;
+	r.dir = !k->dir;
+	struct flow_val *v = bpf_map_lookup_elem(&bd_flows, &r);
+	return v && v->fin;
 }
 
 static __always_inline __u64 packets(struct __sk_buff *skb, __u32 hdr_len)
@@ -279,6 +343,8 @@ static __always_inline void count(struct __sk_buff *skb, __u32 dir)
 		learn_addr(skb, &k, &l4);
 	else if (!k.family)
 		learn_arp(skb);
+	if (!k.family)
+		learn_ask(skb, dir);
 	__u64 bytes = skb->len, pkts = packets(skb, l4.hdr_len);
 
 	struct nic_key nk = { .ifindex = skb->ifindex, .dir = dir };
@@ -310,11 +376,16 @@ static __always_inline void count(struct __sk_buff *skb, __u32 dir)
 			return;
 		learn_hop(skb, &k, dir);
 	}
-	add_flow(v, bytes, pkts, l4.tcp_flags, l4.win0);
+	__u8 win0 = l4.win0;
+	if (win0 && peer_done(&k))
+		win0 = 0;
+	add_flow(v, bytes, pkts, l4.tcp_flags, win0);
 	if (k.proto == (k.family == 4 ? IPPROTO_ICMP : IPPROTO_ICMPV6))
 		learn_icmp(skb, &k, &l4, dir);
 	if (l4.tcp_flags & TCP_SYN)
 		v->isn = l4.seq;
+	if (l4.tcp_flags & (TCP_SYN | TCP_FIN))
+		v->fin = !(l4.tcp_flags & TCP_SYN);
 	if (dir && (l4.tcp_flags & (TCP_SYN | TCP_ACK)) == TCP_SYN)
 		learn_syn(skb, &k, &l4);
 }

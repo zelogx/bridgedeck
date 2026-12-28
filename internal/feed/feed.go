@@ -24,7 +24,7 @@ import (
 const MaxLine = 4 << 20
 
 const maxClients = 8
-const maxRequest = 64 << 10 // bridges.set は NIC 1 枚あたり 30 バイトほど
+const maxRequest = 64 << 10 // bridges.set・macs.set は NIC 1 枚あたり 30 バイトほど
 
 type Server struct {
 	ln      net.Listener
@@ -94,7 +94,7 @@ func (s *Server) read(c *client) {
 		var r schema.Request
 		d := json.NewDecoder(bytes.NewReader(sc.Bytes()))
 		d.DisallowUnknownFields()
-		if d.Decode(&r) != nil || r.Schema != schema.Version || r.Type != "dns_names.set" && r.Type != "bridges.set" {
+		if d.Decode(&r) != nil || r.Schema != schema.Version || r.Type != "dns_names.set" && r.Type != "bridges.set" && r.Type != "macs.set" && r.Type != "nft.get" {
 			return
 		}
 		s.request(r)

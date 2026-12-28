@@ -9,8 +9,8 @@ ok() { echo "OK  $1"; }; ng() { echo "NG  $1"; NG=1; }
 t() { local n=$1; shift; if "$@" >"$T/out" 2>&1; then ok "$n"; else ng "$n"; tail -5 "$T/out"; fi; }
 if [ -e /etc/bridgedeck ] || dpkg -s bridgedeck >/dev/null 2>&1; then echo "Bridgedeck がもう入っています"; exit 1; fi
 
-# 入れたもの以外でも変わりうるもの（ログ、時計で書かれるもの、dpkg と PVE の内部の記録、CT を作ると LVM が自分で書く履歴）は除く
-SKIP='^(/var/(log|cache|tmp|backups)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync))|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache|/etc/lvm/(archive|backup))'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
+# 入れたもの以外でも変わりうるもの（ログ、時計で書かれるもの、dpkg と PVE の内部の記録、CT を作ると LVM が自分で書く履歴、CT を消しても PVE が残す空の入れ物）は除く
+SKIP='^(/var/(log|cache|tmp|backups)|/var/lib/(dpkg|apt|pve-cluster|rrdcached|lxcfs|pve-manager|chrony|smartmontools|logrotate|postfix|ceph|systemd/(timers|random-seed|timesync)|lxc/[0-9]+)|/etc/(group|gshadow|passwd|shadow|subuid|subgid)-|/etc/ld\.so\.cache|/etc/lvm/(archive|backup))'${SKIP_MORE:+"|$SKIP_MORE"} # SKIP_MORE: 試験の環境だけで変わるもの（正規表現）
 snap() {
   echo "[ファイル]"
   find /etc /usr /var /opt /root /home /run/systemd/system -xdev \( -type f -printf '%p %m %u %g %s\n' -o -type l -printf '%p -> %l\n' -o -type d -printf '%p %m %u %g\n' \) 2>/dev/null | grep -vE "$SKIP" | sort
@@ -40,6 +40,14 @@ bridgedeck setup --no-geo "$@" </dev/null | tee "$T/setup"
 if [ "${PIPESTATUS[0]}" = 0 ]; then ok setup; else ng setup; fi
 t status bridgedeck status
 t "ゲストの NIC に取り付いている" counting
+t diagnose bash -c "bridgedeck --lang en diagnose | grep 'bridgedeck explain'"
+t "diagnose --json" bash -c "bridgedeck diagnose --json | grep '\"collector\":true'"
+t "diagnose のソケットは、root のほかは使えない" refuse setpriv --reuid=65534 --regid=65534 --clear-groups curl -fsS --unix-socket /run/bridgedeck-web/diagnose.sock http://localhost/diagnose
+mcp() { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"diagnose"}}' | bridgedeck mcp; }
+export -f mcp
+t "mcp が答える" bash -c "mcp | grep 'collector'"
+t "mcp は root で動かない" refuse /usr/lib/bridgedeck/bridgedeck-mcp
+t explain bash -c "bridgedeck explain | grep router_stop"
 t "2 回目の setup は断る" refuse bridgedeck setup --no-geo
 t "block は、既定では動いていない" refuse systemctl is-active -q bridgedeck-block
 t "block enable" bridgedeck block enable; sleep 1

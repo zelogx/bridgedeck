@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { cpu, flows, hello, host, sources } from "./scene.mjs";
+import { cpu, diagnosis, flows, hello, host, sources } from "./scene.mjs";
 
 const OUT = process.argv[2] ?? "assets", ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../cmd/bridgedeck-web/static"), FPS = 12;
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
@@ -25,12 +25,17 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
 async function open(lang, mode, width, height, warm) {
   const page = await browser.newPage({ viewport: { width, height }, locale: lang === "ja" ? "ja-JP" : "en-US" });
   let ws, n = 0, t = 0;
+  const T0 = Date.now();
   page.on("pageerror", e => { throw e; });
   await page.clock.install();
-  await page.addInitScript(m => localStorage.setItem("bridgedeck.mode", m), mode);
+  await page.addInitScript(m => localStorage.setItem("bridgedeck.view", m), mode);
   await page.route("**/api/session", r => r.fulfill({ json: { user: "admin@pve", capture: true, block: true, login: true } }));
   await page.route("**/api/inbound*", r => r.fulfill({ json: sources() }));
-  const send = (type, data) => ws.send(JSON.stringify({ schema: "v1", type, node: "pve", ts: Date.now(), data }));
+  await page.route("**/api/stop*", r => r.fulfill({ json: { at: "host" } }));
+  await page.route("**/api/consoles", r => r.fulfill({ json: [] }));
+  await page.route("**/api/connections", r => r.fulfill({ json: [] }));
+  await page.route("**/api/diagnose*", r => r.request().url().includes("text=ask") ? r.fulfill({ body: "" }) : r.fulfill({ json: r.request().url().includes("brief") ? { collector: true, problems: 1, gateways: 0 } : diagnosis(lang) }));
+  const send = (type, data) => ws.send(JSON.stringify({ schema: "v1", type, node: "pve", ts: T0 + t, data }));
   await page.routeWebSocket(/\/ws$/, s => { ws = s; for (const m of hello()) send(...m); });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   while (!ws) await new Promise(f => setTimeout(f, 20));
@@ -43,9 +48,13 @@ async function open(lang, mode, width, height, warm) {
 }
 
 for (const lang of ["en", "ja"]) {
-  for (const mode of ["float", "deck", "map"]) {
-    const { page } = await open(lang, mode, 1500, 900, 24);
-    await page.screenshot({ path: join(OUT, `${{ float: "topology", deck: "bridges", map: "map" }[mode]}-${lang}.png`) });
+  for (const mode of ["deck", "map"]) {
+    const { page, step } = await open(lang, mode, 1500, 900, 24);
+    await page.screenshot({ path: join(OUT, `${{ deck: "bridges", map: "map" }[mode]}-${lang}.png`) });
+    if (mode === "deck") { // 診断を開いたところ
+      await page.click("#diagopen"); for (let i = 0; i < 5; i++) { await step(100); await new Promise(f => setTimeout(f, 60)); }
+      await page.screenshot({ path: join(OUT, `diagnose-${lang}.png`) });
+    }
     await page.close();
   }
 }

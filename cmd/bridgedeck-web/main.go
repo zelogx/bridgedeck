@@ -6,16 +6,19 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,12 +34,16 @@ import (
 
 	"github.com/zelogx/bridgedeck/internal/auth"
 	"github.com/zelogx/bridgedeck/internal/block"
+	"github.com/zelogx/bridgedeck/internal/bridge"
+	"github.com/zelogx/bridgedeck/internal/diagnose"
+	"github.com/zelogx/bridgedeck/internal/events"
 	"github.com/zelogx/bridgedeck/internal/exits"
 	"github.com/zelogx/bridgedeck/internal/feed"
 	"github.com/zelogx/bridgedeck/internal/geo"
 	"github.com/zelogx/bridgedeck/internal/guests"
 	"github.com/zelogx/bridgedeck/internal/line"
 	"github.com/zelogx/bridgedeck/internal/names"
+	"github.com/zelogx/bridgedeck/internal/nft"
 	"github.com/zelogx/bridgedeck/internal/record"
 	"github.com/zelogx/bridgedeck/internal/schema"
 	"github.com/zelogx/bridgedeck/internal/tally"
@@ -53,11 +60,19 @@ type hub struct {
 	mu       sync.Mutex
 	browsers map[chan []byte]*auth.Session
 	auth     *auth.Manager // nil なら、ログインなし（ループバックだけ）
+	conns    *connections  // nil なら、AI のアプリからの接続はなし
 	hosts    []string      // 開いてよいホスト名（ループバックのほかに）
 	status   []byte
-	nics     []byte   // 最後の nics.snapshot
-	owners   []byte   // 最後の neighbors.learned
-	exits    []byte   // 最後の exits.snapshot
+	nics     []byte            // 最後の nics.snapshot
+	owners   []byte            // 最後の neighbors.learned
+	learned  []schema.Neighbor // その中身
+	exits    []byte            // 最後の exits.snapshot
+	kinds    []byte            // 最後の bridges.snapshot
+	addrs    []byte            // 最後の guests.addrs
+	addrList []schema.NICAddrs
+	silent   []byte              // 最後の arp.unanswered
+	quiet    []schema.Unanswered // その中身。ゲートウェイの印は、使うときに付ける
+	stops    map[string]stopped
 	guests   []byte   // 最後の guests.snapshot
 	publics  []byte   // 最後の public_ips.status
 	mine     []string // パブリック IP
@@ -66,12 +81,21 @@ type hub struct {
 	names *names.Resolver // nil なら逆引きしない
 	fresh []schema.Name   // まだブラウザに送っていない名前
 
-	blocks    *blocks        // nil なら使えない
-	captures  *captures      // nil なら使えない
-	tally     *tally.Tally   // 外から始まった接続
-	tallied   uint64         // 送った時点の Change
-	record    *record.Record // 待ち受けポートと、1 時間ごとの通信量・CPU 時間
-	nicList   []schema.NIC   // 最後に届いた NIC。collector が止まっている間も覚えておく
+	blocks    *blocks      // nil なら使えない
+	captures  *captures    // nil なら使えない
+	tally     *tally.Tally // 外から始まった接続
+	tallied   uint64       // 送った時点の Change
+	diag      *diagnose.Engine
+	found     *detector                                                             // 見つけたことの記録。det() で使う
+	up        bool                                                                  // collector とつながっている
+	firewall  func(context.Context, string, []schema.NIC) (*schema.Firewall, error) // nil なら読まない
+	nftWait   []chan schema.NFTRuleset                                              // nft.get の答えを待っている人
+	fwPath    func(context.Context, string, auth.PathQuery) (*schema.FirewallPath, error)
+	vnets     func(context.Context) (map[string]auth.Zone, error) // nil なら読まない
+	routing   *schema.Routing                                     // ホストの経路。中身は書き換えない
+	mtus      map[string]seenMTU                                  // ゲストの IP → SYN から分かった MTU
+	record    *record.Record                                      // 待ち受けポートと、1 時間ごとの通信量・CPU 時間
+	nicList   []schema.NIC                                        // 最後に届いた NIC。collector が止まっている間も覚えておく
 	listened  listened
 	geo       *geo.DB // nil なら国と運営元は出さない
 	geoStatus []byte
@@ -80,6 +104,7 @@ type hub struct {
 	geoCache  map[string]schema.Geo // 調べた IP。後から開いたブラウザに渡す
 	geoFresh  []schema.Geo
 
+	ai        aiLog
 	collector *feed.Client
 	dnsStatus []byte                 // 最後の dns_names.status
 	dnsNames  map[string]schema.Name // オンの間に届いた名前。後から開いたブラウザに渡す
@@ -149,7 +174,7 @@ func (h *hub) join(s *auth.Session) (chan []byte, bool) {
 	if h.nics != nil {
 		ch <- h.nics
 	}
-	for _, b := range [][]byte{h.guests, h.exits, h.publics} {
+	for _, b := range [][]byte{h.guests, h.exits, h.kinds, h.addrs, h.silent, h.publics} {
 		if b != nil {
 			ch <- b
 		}
@@ -173,6 +198,8 @@ func (h *hub) join(s *auth.Session) (chan []byte, bool) {
 	ch <- h.listening(time.Now())
 	ch <- h.captureStatus(s)
 	ch <- h.blockStatus(s)
+	ch <- h.aiCalls(s)
+	ch <- envelope("events.snapshot", schema.Events{Events: h.det().log.All()})
 	if h.dnsStatus != nil {
 		ch <- h.dnsStatus
 	}
@@ -335,9 +362,11 @@ func (h *hub) setStatus(up bool) {
 	b := envelope("hub.status", schema.HubStatus{Collector: up, Version: version.V})
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.status = b
+	h.status, h.up = b, up
 	if !up {
-		h.nics, h.owners, h.exits, h.dnsStatus, h.dnsNames = nil, nil, nil, nil, nil
+		h.diag.Reset(time.Now())
+		h.routing, h.kinds, h.addrs, h.addrList, h.silent, h.quiet = nil, nil, nil, nil, nil, nil
+		h.nics, h.owners, h.learned, h.exits, h.dnsStatus, h.dnsNames = nil, nil, nil, nil, nil, nil
 	}
 	h.send(b)
 }
@@ -354,6 +383,8 @@ func (h *hub) line(b []byte) {
 			Enabled   bool
 			SYNs      []schema.SYN
 			NICs      []schema.NIC
+			Drops     []schema.NICDrop
+			Errors    []schema.ICMPError
 		}
 	}
 	if json.Unmarshal(b, &e) != nil || e.Schema != schema.Version {
@@ -366,14 +397,37 @@ func (h *hub) line(b []byte) {
 		h.nics, h.nicList = b, e.Data.NICs
 	case "exits.snapshot":
 		h.exits = b
-	case "icmp.errors": // そのまま渡す
+	case "icmp.errors": // ブラウザにも、そのまま渡す
+		h.diag.AddICMP(e.Data.Errors, time.Now())
+	case "routes.snapshot": // 画面では使わない
+		var r struct{ Data schema.Routing }
+		if json.Unmarshal(b, &r) == nil {
+			h.routing = &r.Data
+		}
+		return
+	case "nft.ruleset": // 頼んだ人にだけ渡す
+		h.gotRuleset(b)
+		return
+	case "nics.drops": // まだ画面では使わない
+		h.diag.AddDrops(e.Data.Drops, time.Now())
+		return
 	case "syns.seen": // ブラウザには渡さない
 		h.tally.AddSYNs(e.Data.SYNs, h.mine, time.Now())
+		h.learnMTUs(e.Data.SYNs, time.Now())
+		h.detectTools(e.Data.SYNs, time.Now())
+		h.sendEvents()
 		return
+	case "arp.unanswered":
+		var s struct{ Data schema.Silent }
+		if json.Unmarshal(b, &s) != nil {
+			return
+		}
+		h.silent, h.quiet = b, s.Data.Items
+		h.detectSilent(h.quiet, time.Now())
+		h.sendEvents()
 	case "neighbors.learned":
-		h.owners = b
-		h.tally.SetOwn(e.Data.Neighbors)
-		h.record.SetOwn(e.Data.Neighbors)
+		h.owners, h.learned = b, e.Data.Neighbors
+		h.setOwn()
 	case "dns_names.status":
 		h.dnsStatus, h.dnsNames = b, nil
 		if e.Data.Enabled {
@@ -395,6 +449,9 @@ func (h *hub) line(b []byte) {
 	case "flows.delta":
 		h.tally.Add(e.Data.Flows, e.Data.Truncated, time.Now(), h.locate) // 画面を閉じていても数える
 		h.record.Add(e.Data.Flows, time.Now(), h.tally.Outside)
+		h.diag.Add(e.Data.Flows, e.Data.Truncated, time.Now())
+		h.detectFlows(e.Data.Flows, time.Now())
+		h.sendEvents()
 		if len(h.browsers) == 0 { // 誰も見ていなければ、ここまで
 			h.geoFresh = nil // 後から開いたブラウザには geoCache から渡す
 			break
@@ -620,6 +677,369 @@ func (h *hub) listInbound(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(l)
 }
 
+// diagnosis は、つながらなかった接続と、捨てられたパケットを返す。
+// maxWait は、?wait= で待つ秒数の上限
+const maxWait = 30
+
+// await は、?wait=秒 の間、頼まれた後に始まった接続の結果が出るのを待つ。出たら、すぐに戻る。
+func (h *hub) await(r *http.Request) (time.Duration, bool) {
+	n, err := strconv.Atoi(r.URL.Query().Get("wait"))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	start := time.Now()
+	end := time.NewTimer(time.Duration(min(n, maxWait)) * time.Second)
+	defer end.Stop()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return time.Since(start), false
+		case <-end.C:
+			return time.Since(start), false
+		case <-tick.C:
+			h.mu.Lock()
+			ok, up := h.diag.Tried(start), h.up
+			h.mu.Unlock()
+			if ok || !up {
+				return time.Since(start), ok
+			}
+		}
+	}
+}
+
+// involved は、失敗した接続が通ったゲストの設定だけを残す。ほかのゲストの分は、読む側には長いだけになる。
+func involved(f *schema.Firewall, l []schema.Problem) *schema.Firewall {
+	if f == nil {
+		return nil
+	}
+	ids := map[int]bool{}
+	for _, p := range l {
+		ids[p.From], ids[p.At], ids[p.To] = true, true, true
+		for _, s := range p.Path {
+			ids[s.VMID] = true
+		}
+	}
+	x := *f
+	x.Guests = slices.DeleteFunc(slices.Clone(f.Guests), func(g schema.GuestFirewall) bool { return !ids[g.VMID] })
+	return &x
+}
+
+// brief は、データセンターの段で無効なら、ゲストごとの設定を省く。何も止めないので、読む側には長いだけになる。
+func brief(f *schema.Firewall) *schema.Firewall {
+	if f == nil || f.Enable {
+		return f
+	}
+	x := *f
+	x.Guests = nil
+	return &x
+}
+
+func (h *hub) diagnosis(w http.ResponseWriter, r *http.Request) {
+	waited, tried := h.await(r)
+	now := time.Now()
+	h.mu.Lock()
+	d := h.diag.Snapshot(now)
+	if waited > 0 {
+		d.Waited, d.Tried = int(waited.Round(time.Second)/time.Second), &tried
+	}
+	d.Collector = h.up
+	nics := h.nicList
+	diagnose.Between(&d, nics, h.routing)
+	h.mu.Unlock()
+	{
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		var l []schema.NetworkNIC
+		l, _, d.MTU = h.links(ctx, bridge.Sys)
+		d.Silent = []schema.Unanswered{}
+		for _, n := range l {
+			d.Silent = append(d.Silent, n.Silent...)
+		}
+		cancel()
+	}
+	q := r.URL.Query()
+	if q.Get("brief") != "" { // 件数だけを、画面がくり返し聞く。PVE の API は読まない
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"collector": d.Collector, "problems": len(d.Problems), "gateways": diagnose.Deaf(d.Silent)})
+		return
+	}
+	if h.firewall != nil && d.Collector { // 頼まれたときだけ、その時の設定を読む
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		f, err := h.firewall(ctx, nodeName(), nics)
+		cancel()
+		if err != nil {
+			log.Print("firewall settings: ", err)
+		} else {
+			d.Firewall = f
+		}
+	}
+	ja := q.Get("lang") == "ja"
+	if l := q.Get("text"); l != "" {
+		text := ""
+		if l == "ask" { // 画面から AI に渡す文
+			fix := diagnose.Fix{URL: q.Get("url"), Free: q.Get("free") != ""}
+			if fix.URL != "" && !diagnose.GoodURL(fix.URL) {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+			text = diagnose.Ask(d, h.describe(ctx), fix, ja, now)
+			cancel()
+		} else {
+			text = diagnose.Text(d, l == "ja", now)
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, text)
+		return
+	}
+	diagnose.Explain(&d, ja)
+	if !q.Has("lang") { // 画面は、そのまま並べる
+		diagnose.Shorten(&d)
+		d.Firewall = involved(d.Firewall, d.Problems)
+	}
+	d.Firewall = brief(d.Firewall)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(d)
+}
+
+func (h *hub) zones(ctx context.Context) (map[string]auth.Zone, error) {
+	if h.vnets == nil {
+		return nil, nil
+	}
+	return h.vnets(ctx)
+}
+
+const maxIPs = 16 // NIC 1 枚あたり
+
+// network は、ゲストの NIC とつなぎ先・IP の一覧。名前は、VM の設定を変えられる人が決めた文字列なので入れない。
+func (h *hub) network(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	w.Header().Set("Content-Type", "application/json")
+	out := h.describe(ctx)
+	if out.Firewall != nil {
+		x := *out.Firewall
+		x.Guests = nil // 効いているかは、NIC ごとの pve_firewall_active で分かる
+		out.Firewall = &x
+	}
+	if id, _ := strconv.Atoi(r.URL.Query().Get("vmid")); id > 0 { // 頼まれたゲストの分だけ
+		out.NICs = slices.DeleteFunc(out.NICs, func(n schema.NetworkNIC) bool { return n.VMID != id })
+		out.Bridges = slices.DeleteFunc(out.Bridges, func(b schema.Bridge) bool {
+			return !slices.ContainsFunc(out.NICs, func(n schema.NetworkNIC) bool { return n.Bridge == b.Name })
+		})
+		out.Routing = nil
+		out.Answered = h.answered(id, time.Now())
+	} else {
+		out.Answered = h.answered(0, time.Now())
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// answered は、つながった実績のある TCP のポート。only が 0 なら全部のゲストで、1 台あたりは少なめにする。
+// ゲストの中は見ないので、待ち受けていても、まだだれもつながっていないポートは出ない。
+func (h *hub) answered(only int, now time.Time) []schema.Answered {
+	h.mu.Lock()
+	l := h.record.Listening(now)
+	h.mu.Unlock()
+	out, most := []schema.Answered{}, 10
+	if only > 0 {
+		most = 50
+	}
+	for _, g := range l.Guests {
+		if only > 0 && g.VMID != only {
+			continue
+		}
+		slices.SortStableFunc(g.Ports, func(a, b schema.ListenPort) int { return cmp.Compare(b.Last, a.Last) })
+		a := schema.Answered{VMID: g.VMID, More: max(0, len(g.Ports)-most)}
+		for _, p := range g.Ports[:min(most, len(g.Ports))] {
+			a.Ports = append(a.Ports, schema.AnsweredPort{Port: p.Port, Ago: max(0, now.Unix()-p.Last), N: p.N, Wan: p.Wan > 0})
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// inside は、ip が、物理 NIC のないブリッジ（VNet など）の網にあるか。そこにいるのは、ゲストのはず。
+func inside(ip netip.Addr, l []schema.Bridge, r *schema.Routing) bool {
+	return r != nil && slices.ContainsFunc(r.Routes, func(x schema.Route) bool {
+		p, err := netip.ParsePrefix(x.To)
+		return err == nil && x.Via == "" && x.Kind == "" && p.Bits() > 0 && p.Contains(ip) &&
+			slices.ContainsFunc(l, func(b schema.Bridge) bool { return b.Name == x.Dev && len(b.Uplinks) == 0 && b.Type == "linux-bridge" })
+	})
+}
+
+// firewallPath は、?from= から ?to= への新しい接続に、当てはまる FW のルールだけを返す。
+func (h *hub) firewallPath(w http.ResponseWriter, r *http.Request) {
+	out, code, err := h.path(r)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (h *hub) path(r *http.Request) (*schema.FirewallPath, int, error) {
+	q := r.URL.Query()
+	from, e1 := netip.ParseAddr(q.Get("from"))
+	to, e2 := netip.ParseAddr(q.Get("to"))
+	p, e3 := strconv.ParseUint(cmp.Or(q.Get("port"), "0"), 10, 16)
+	proto := cmp.Or(q.Get("proto"), "tcp")
+	if e1 != nil || e2 != nil || e3 != nil || proto != "tcp" && proto != "udp" {
+		return nil, http.StatusBadRequest, errors.New("bad request")
+	}
+	if h.fwPath == nil {
+		return nil, http.StatusServiceUnavailable, errors.New("the PVE API is not used")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	x := auth.PathQuery{From: from.Unmap(), To: to.Unmap(), Port: uint16(p), Proto: proto}
+	nics, bridges, _ := h.links(ctx, bridge.Sys)
+	x.NICs = nics
+	h.mu.Lock()
+	routing := h.routing
+	h.mu.Unlock()
+	at := func(ip netip.Addr) string {
+		for _, n := range x.NICs {
+			if slices.Contains(n.IPs, ip.String()) {
+				return n.Bridge
+			}
+		}
+		return ""
+	}
+	for _, ip := range []netip.Addr{x.From, x.To} {
+		if at(ip) == "" && inside(ip, bridges, routing) {
+			x.Unseen = ip.String()
+		}
+	}
+	if b := at(x.From); b != "" {
+		x.Routed, x.Known = diagnose.HostRoutes(x.From, b, x.To, routing)
+	} else {
+		x.Routed, x.Known = diagnose.HostRoutes(x.To, at(x.To), x.From, routing)
+	}
+	out, err := h.fwPath(ctx, nodeName(), x)
+	if err != nil {
+		log.Print("firewall rules: ", err)
+		return nil, http.StatusBadGateway, errors.New("cannot read the firewall settings")
+	}
+	if l, err := h.ruleset(ctx); err != nil || l.Cut {
+		out.Note += " The rules loaded in the kernel (nftables) could not be read, so this is from the settings only."
+	} else {
+		compare(out, nft.Parse(l.Text), x)
+	}
+	return out, 0, nil
+}
+
+type stopped struct {
+	at  time.Time
+	ans schema.Stopped
+}
+
+const stopKeep = 20 * time.Second // 何人が見ていても、同じことを何度も調べない
+
+// stopped は、止まった接続を、PVE の FW のどこが止めるか。図の × の場所に使う。
+func (h *hub) stopped(w http.ResponseWriter, r *http.Request) {
+	k := r.URL.Query().Encode()
+	h.mu.Lock()
+	x, ok := h.stops[k]
+	h.mu.Unlock()
+	if !ok || time.Since(x.at) > stopKeep {
+		p, code, err := h.path(r)
+		if err != nil {
+			http.Error(w, err.Error(), code)
+			return
+		}
+		x = stopped{time.Now(), stopAt(p)}
+		h.mu.Lock()
+		if h.stops == nil || len(h.stops) >= 256 {
+			h.stops = map[string]stopped{}
+		}
+		h.stops[k] = x
+		h.mu.Unlock()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(x.ans)
+}
+
+// stopAt は、必ず止める最初の段。確かでないものは答えない。
+func stopAt(p *schema.FirewallPath) (x schema.Stopped) {
+	if p.Verdict != "DROP" && p.Verdict != "REJECT" {
+		return x
+	}
+	for _, s := range p.Stages {
+		if s.Result != "DROP" && s.Result != "REJECT" || s.Condition != "" {
+			continue
+		}
+		switch {
+		case s.Hook == "out" || strings.HasSuffix(s.Where, ", out"):
+			x.At = "out"
+		case s.Hook == "in" || strings.HasSuffix(s.Where, ", in"):
+			x.At = "in"
+		default:
+			x.At = "host"
+		}
+		x.Reason = s.Reason
+		x.MSL = len(s.Rules) > 0 && s.Rules[len(s.Rules)-1].MSL
+		return x
+	}
+	return x
+}
+
+func (h *hub) describe(ctx context.Context) schema.Network {
+	out := schema.Network{Help: "How to read this: bridgedeck explain"}
+	h.mu.Lock()
+	out.Collector, out.Routing = h.up, h.routing
+	if h.routing != nil {
+		r := *h.routing
+		r.Own = nil // 画面のためのもの
+		out.Routing = &r
+	}
+	nics := slices.Clone(h.nicList)
+	h.mu.Unlock()
+	if h.firewall != nil && out.Collector {
+		out.Firewall, _ = h.firewall(ctx, nodeName(), nics)
+	}
+	out.NICs, out.Bridges, _ = h.links(ctx, bridge.Sys)
+	for i, n := range out.NICs {
+		if out.Firewall != nil {
+			for _, g := range out.Firewall.Guests {
+				out.NICs[i].Active = out.NICs[i].Active || g.VMID == n.VMID && slices.Contains(g.Active, n.NIC)
+			}
+		}
+	}
+	out.Firewall = brief(out.Firewall)
+	return out
+}
+
+// localHandler は、bridgedeck diagnose のためのもの。ログインの代わりに、ソケットを開ける人を root に限る。
+// 見るだけのものに限り、操作は置かない。AI もここを通る。
+func (h *hub) localHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /diagnose", h.diagnosis)
+	mux.HandleFunc("GET /network", h.network)
+	mux.HandleFunc("GET /firewall", h.firewallPath)
+	mux.HandleFunc("GET /nft", h.nftables)
+	mux.HandleFunc("GET /consoles", h.listConsoles)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("local socket: %s %q", r.Method, r.URL.Path) // だれかが読んだことを残す
+		if tool := strings.TrimPrefix(r.URL.Path, "/"); overSSH(r.UserAgent()) && (tool == "diagnose" || tool == "network" || tool == "firewall" || tool == "nft") {
+			wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+			done, m := h.aiBegin("ssh", "", tool, wait), &memory{header: w.Header(), code: http.StatusOK}
+			mux.ServeHTTP(m, r)
+			if m.code != http.StatusOK {
+				done(nil, errors.New(http.StatusText(m.code)))
+			} else {
+				done(m.Bytes(), nil)
+			}
+			w.WriteHeader(m.code)
+			_, _ = w.Write(m.Bytes())
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
 // roleChanged は、キャプチャできるかが変わった人の画面に知らせる。
 func (h *hub) roleChanged(s *auth.Session) {
 	h.mu.Lock()
@@ -628,6 +1048,7 @@ func (h *hub) roleChanged(s *auth.Session) {
 	h.sendTo(h.sessionStatus(s), only)
 	h.sendTo(h.captureStatus(s), only)
 	h.sendTo(h.blockStatus(s), only)
+	h.sendTo(h.aiCalls(s), only)
 }
 
 func newHandler(h *hub) http.Handler {
@@ -635,6 +1056,9 @@ func newHandler(h *hub) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws", h.view(h.serveWS))
 	mux.HandleFunc("GET /api/inbound", h.view(h.listInbound))
+	mux.HandleFunc("GET /api/diagnose", h.view(h.diagnosis))
+	mux.HandleFunc("GET /api/stopped", h.view(h.stopped))
+	mux.HandleFunc("GET /api/consoles", h.view(h.listConsoles))
 	mux.HandleFunc("POST /api/dns-names", h.operate(h.setDNS))
 	mux.HandleFunc("GET /api/session", h.view(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -649,6 +1073,9 @@ func newHandler(h *hub) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		mux.HandleFunc("GET /api/audit", h.only(func(s *auth.Session) bool { return s.CanCapture() || s.CanBlock() }, h.auth.Records))
+	}
+	if h.conns != nil {
+		h.connectRoutes(mux)
 	}
 	if h.blocks != nil {
 		h.blockRoutes(mux)
@@ -666,6 +1093,7 @@ func main() {
 	authDir := flag.String("auth", "", "require login with PVE accounts; directory with ca.pem, token, cert.pem, key.pem and name, or \"credentials\" for the ones passed by systemd")
 	pveURL := flag.String("pve", "https://127.0.0.1:8006", "PVE API")
 	rootSocket := flag.String("root-socket", "", "Unix socket without login, for root only (for test tools)")
+	localSocket := flag.String("local-socket", "", "Unix socket for \"bridgedeck diagnose\", readable by root only")
 	socket := flag.String("socket", "/run/bridgedeck/collector.sock", "collector's Unix socket")
 	rdns := flag.Bool("rdns", false, "look up peer names by reverse DNS (peer IPs are sent to this host's DNS server)")
 	geoDir := flag.String("geo", "", "directory with DB-IP Lite data (mmdb); no country or operator if empty")
@@ -679,7 +1107,8 @@ func main() {
 	exitFile := flag.String("exit-file", "", "file in the same format as -exit; changes by other tools apply without a restart")
 	lineHost := flag.Bool("line", false, "check this host's connection type once a day (asks the STUN servers of Cloudflare and Google)")
 	lineDir := flag.String("line-dir", "", "directory with results for other exits (output of bridgedeck-line -json) named <bridge>.json")
-	history := flag.Bool("history", true, "keep hourly traffic and CPU time per guest (4 weeks) and listening ports across restarts, in -state")
+	history := flag.Bool("history", true, "keep hourly traffic and CPU time per guest (4 weeks), listening ports and detections across restarts, in -state")
+	guide := flag.String("guide", "/usr/share/doc/bridgedeck/COUNTING.md", "text that AI connections get as the explanation")
 	flag.Parse()
 	log.SetFlags(0)
 	addrs := strings.Split(*listen, ",")
@@ -717,6 +1146,13 @@ func main() {
 		}
 		pve = p
 		h.auth, h.hosts = auth.New(p), strings.Fields(strings.ToLower(string(name)))
+		ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+		if err != nil {
+			log.Fatal("certificate authority: ", err)
+		}
+		if h.conns, err = newConnections(*stateDir, string(ca), *guide); err != nil {
+			log.Fatal("AI connections: ", err)
+		}
 	}
 	save := func() {}
 	if *stateDir != "" {
@@ -728,6 +1164,9 @@ func main() {
 		if *history {
 			if h.record, err = record.Load(*stateDir); err != nil {
 				log.Print("record of guests: ", err)
+			}
+			if h.det().log, err = events.Load(*stateDir, time.Now()); err != nil {
+				log.Print("record of detections: ", err)
 			}
 		}
 		save = func() {
@@ -742,6 +1181,7 @@ func main() {
 			}
 			if *history {
 				h.saveRecord(*stateDir)
+				h.saveEvents(*stateDir)
 			}
 		}
 		go func() { // 書くのは 1 時間に 1 回と、終わるときだけ
@@ -760,6 +1200,8 @@ func main() {
 			log.Print("DB-IP Lite ", db.Built())
 		}
 	}
+	// tally は読み込みで入れ替わるので、その後に作る
+	h.diag = diagnose.New(time.Now(), h.tally.Outside)
 	h.setStatus(false)
 	set, err := exits.Parse(*exitList)
 	if err != nil {
@@ -807,19 +1249,25 @@ func main() {
 	}
 	h.collector = &feed.Client{Up: h.setStatus, Line: h.line}
 	go h.collector.Run(ctx, *socket)
+	go h.watchKinds(ctx, bridge.Sys)
 	if pve != nil {
+		h.firewall, h.fwPath, h.vnets = pve.Firewall, pve.FirewallPath, pve.VNets
 		go h.watchGuests(ctx, pve.Guests, guests.NewCPU(guests.Root), guests.NewHost("/proc"))
 		go h.nameBridges(ctx, pve.Bridges, h.collector.Request)
+		go h.tellMACs(ctx, pve.MACs, h.collector.Request)
+		go h.watchAddrs(ctx, pve.Addrs)
 	}
 
 	if h.auth != nil {
 		h.auth.OnRole = h.roleChanged
+		h.auth.Owners, h.auth.OnGone = h.makers, h.lostRights
 		if h.captures != nil {
 			h.auth.Owners = func() []string {
+				l := h.makers()
 				if o := h.captures.owner(); strings.Contains(o, "@") {
-					return []string{o}
+					l = append(l, o)
 				}
-				return nil
+				return l
 			}
 			h.auth.OnLost = func(user string) {
 				if h.captures.owner() == user {
@@ -841,7 +1289,7 @@ func main() {
 	}
 	handler := newHandler(h)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
-	fail := make(chan error, len(addrs)+1)
+	fail := make(chan error, len(addrs)+2)
 	for _, a := range addrs {
 		ln, err := net.Listen("tcp", a)
 		if err != nil {
@@ -855,14 +1303,24 @@ func main() {
 			}
 		}()
 	}
-	if *rootSocket != "" {
-		_ = os.Remove(*rootSocket)
+	private := func(path string) net.Listener {
+		_ = os.Remove(path)
 		old := syscall.Umask(0o177) // 自分と root だけ
-		ln, err := net.Listen("unix", *rootSocket)
+		ln, err := net.Listen("unix", path)
 		syscall.Umask(old)
 		if err != nil {
 			log.Fatal(err)
 		}
+		return ln
+	}
+	if *localSocket != "" {
+		ln := private(*localSocket)
+		go func() {
+			fail <- (&http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: h.localHandler()}).Serve(ln)
+		}()
+	}
+	if *rootSocket != "" {
+		ln := private(*rootSocket)
 		root := auth.Local("root (socket)")
 		go func() {
 			fail <- (&http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

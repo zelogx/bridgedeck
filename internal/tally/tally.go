@@ -79,6 +79,7 @@ type Tally struct {
 	netPorts int                 // Nets のポートの合計
 	dirty    bool
 	change   uint64
+	scanned  map[netip.Prefix]*Scanned
 }
 
 func newSums() sums { return sums{Countries: counts{}, Orgs: counts{}, Ports: counts{}} }
@@ -200,6 +201,7 @@ func (t *Tally) syn(a netip.Addr, f schema.Flow, now time.Time, locate func(stri
 	}
 	s.Ports = ports
 	t.touch(a, f.Dport, s.Last, s.Country, s.Org, f.VMID)
+	t.scan(netOf(a), int(n))
 	for _, c := range []*sums{&t.hour(now).sums, &t.st.Total} {
 		c.Syn += n
 		c.Countries[s.Country] += n

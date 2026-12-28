@@ -23,13 +23,15 @@
   </form>
 </div>
 <main>
-  <canvas id="stage" role="img" aria-label="ゲストと通信相手の図。同じ内容を通信の一覧でも読めます"></canvas>
+  <div id="scroll"><canvas id="stage" role="img" aria-label="ゲストと通信相手の図。同じ内容を通信の一覧でも読めます"></canvas><div></div></div>
+  <div id="xtip" role="tooltip" hidden></div>
   <header>
     <h1>Bridgedeck</h1>
     <span id="ver"></span>
     <span id="node"></span>
     <span id="status" role="status"></span>
-    <div id="tools"><div id="modes" role="group" aria-label="図の種類"><button id="mode-float" type="button">トポロジー</button><button id="mode-deck" type="button">ブリッジ</button><button id="mode-map" type="button">地図</button></div>
+    <button id="pause" type="button" aria-pressed="false" aria-label="一時停止"></button>
+    <div id="tools"><button id="place" type="button" hidden></button><div id="modes" role="group" aria-label="図の種類"><button id="mode-deck" type="button">ブリッジ</button><button id="mode-map" type="button">地図</button><button id="mode-float" type="button">通信相手</button></div>
     <div id="setbar"><span id="demomark" class="mark" hidden></span><span id="dnsmark" class="mark" hidden>DNS の名前</span><button id="setbtn" type="button" aria-label="設定" aria-expanded="false" aria-controls="settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M12 6.2a5.8 5.8 0 1 0 0 11.6a5.8 5.8 0 0 0 0-11.6z"/><path fill="none" stroke="currentColor" stroke-width="3.6" d="M12 2v3.4M12 18.6V22M2 12h3.4M18.6 12H22M4.93 4.93l2.4 2.4M16.67 16.67l2.4 2.4M4.93 19.07l2.4-2.4M16.67 7.33l2.4-2.4"/></svg></button></div></div>
   </header>
   <section id="settings" role="dialog" aria-labelledby="settitle" tabindex="-1" hidden>
@@ -57,14 +59,55 @@
   <ul id="maplegend" hidden><li class="from">外から始まった接続</li><li class="to">その他の外部との通信</li><li class="plain">位置は、IP から推定した国の中心です</li></ul>
   <small>© 2026 Zelogx</small>
   </footer>
+  <button id="aiopen" type="button" hidden>AI が見ているもの</button>
+  <section id="ai" aria-labelledby="aititle" hidden>
+    <div class="row"><h2 id="aititle">AI が見ているもの</h2><span id="aistate"></span><button id="aiclose" type="button">畳む</button></div>
+    <ol id="ailist" tabindex="0" aria-labelledby="aititle"></ol>
+    <p>AI が Bridgedeck から読んだものだけが出ます。チャットの中身と、ほかの画面の操作は、ここには届きません</p>
+  </section>
   <section id="stats" aria-labelledby="stattitle" hidden>
     <div class="row"><h2 id="stattitle">キャプチャの統計</h2><button id="statclose" type="button">閉じる</button></div>
     <p id="statwhat"></p>
     <div id="statbody"></div>
   </section>
+  <section id="diagbox" role="dialog" aria-labelledby="diagtitle" tabindex="-1" hidden>
+    <div class="row"><h2 id="diagtitle">つながらない通信の診断</h2><button id="diagclose" type="button">閉じる</button></div>
+    <div class="acts"><button id="diagagain" type="button">いまの状態を調べる</button><button id="diagwait" type="button">直ったか確かめる</button><button id="askgo" type="button">AI に聞く</button><span id="diagstate" role="status"></span></div>
+    <div id="diagbody"></div>
+    <div id="ask">
+      <h3>AI に聞く</h3>
+      <p>コピーして、ChatGPT や Claude など、ふだん使っている AI に貼り付けるだけです。設定はいりません</p>
+      <fieldset id="askmode"><legend>頼むこと</legend><label><input type="radio" name="askmode" value="" checked> 原因と直し方を教えてもらう</label><label><input type="radio" name="askmode" value="fix"> 画面の操作も任せる（ブラウザを操作できる AI が要ります）</label></fieldset>
+      <div id="fix" hidden>
+        <div class="acts"><label>直す機器 <select id="fixguest"></select></label><label>管理画面のポート <input id="fixport" type="number" min="1" max="65535" value="443"></label></div>
+        <ol>
+          <li id="fixtunnel">PC のターミナル（Windows は PowerShell）で、次の 1 行を実行し、開いたままにします<div class="acts"><code id="fixcmd"></code><button id="fixcopy" type="button">1 行をコピー</button></div></li>
+          <li>AI が操作するブラウザで <b id="fixurl"></b> を開き、自分でログインします。証明書の警告は、自分の機器なら進んで大丈夫です</li>
+          <li>下の文をコピーして、AI に貼り付けます。パスワードは AI に渡さないでください</li>
+        </ol>
+        <p id="fixnote"></p>
+        <label id="fixviarow"><input id="fixvia" type="checkbox"> 直接は開けないので、PVE のホストを通る</label>
+        <label><input id="fixfree" type="checkbox"> 試験用の環境なので、変更のたびの確認を省く（守りを弱める変更は、省いても先に聞かせます）</label>
+      </div>
+      <label for="asktext">困っていること（書かなくても大丈夫です）</label>
+      <textarea id="asktext" rows="2" maxlength="2000"></textarea>
+      <div class="acts"><button id="askcopy" class="main" type="button">AI に渡す文をコピー</button><span id="askstate" role="status"></span></div>
+      <details><summary>渡す文の中身を見る</summary><textarea id="askview" rows="12" readonly aria-label="AI に渡す文"></textarea></details>
+      <p>内部の IP アドレスと VM・CT の番号が入ります。名前やパスワードは入りません</p>
+    </div>
+    <div id="conn" hidden>
+      <h3>Claude のアプリとつなぐ</h3>
+      <p>最初に 1 回だけ設定すると、コピーしなくても、Claude が自分で診断を読みに来ます。Windows か Mac の Claude アプリが要ります</p>
+      <div class="acts"><button id="connmake" type="button">つなぐファイルを作る</button><span id="connstate" role="status"></span></div>
+      <ol id="connsteps" hidden><li>ダウンロードしたファイルをダブルクリックします</li><li>Claude のアプリが開いたら「インストール」を押し、オンにします</li><li>新しいチャットで「VM 110 がつながりません。調べてください」のように聞きます</li></ol>
+      <p>できるのは診断を見ることだけで、設定は変えられません。ファイルを持っている人は、だれでも見られます。人に渡さず、入れた後は消してください</p>
+      <ul id="connlist"></ul>
+    </div>
+  </section>
 </main>
+<div id="split" role="separator" aria-orientation="vertical" aria-label="2 列目の幅" aria-valuemin="300" tabindex="0" title="ドラッグで幅を変えます。ダブルクリックで元に戻ります"></div>
 <aside>
-  <div class="col">
+  <div class="col" id="mid">
   <dl>
     <div class="big"><dt id="totalname">通信量（全体）</dt><dd id="total"></dd></div>
     <div id="torow" hidden><dt id="toname"></dt><dd id="to"></dd></div>
@@ -75,11 +118,15 @@
     <div><dt>相手</dt><dd id="peers"></dd></div>
     <div><dt>その他（ARP、ほかのゲスト宛てなど）</dt><dd id="others"></dd></div>
   </dl>
+  <section id="diag"><div class="row"><h2>つながらない通信</h2><button id="diagopen" type="button">診断を見る</button></div><p id="diagsum" role="status">調べています</p></section>
   <section id="blk" aria-live="polite" hidden><h2>ブロック</h2><div id="blkbody"></div></section>
   <section id="cap" aria-live="polite" hidden><h2>キャプチャ</h2><div id="capbody"></div></section>
+  <div class="seg" id="tabs" role="group" aria-label="記録の種類"><button id="tab-log" type="button" aria-pressed="true">通信</button><button id="tab-found" type="button" aria-pressed="false">検出<span id="foundnew" hidden></span></button></div>
   <div class="head"><h2 id="scope"></h2><button id="clear" type="button" hidden>すべて表示</button></div>
-  <p id="empty"></p>
-  <ol id="list"></ol>
+  <div id="grepbar"><input id="grep" type="text" placeholder="絞り込み（例: 192.168 -UDP/53）" aria-label="記録の絞り込み" title="空白で区切った言葉をすべて含む行だけを出します。- を付けると、それを含む行を隠します" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200"><button id="grepclear" type="button" hidden>クリア</button></div>
+  <div id="chips" role="group" aria-label="プロトコルで絞り込む"></div>
+  <div id="logbar" class="row"><span id="empty"></span><span id="logcount" role="status"></span><button id="lognew" type="button" hidden></button></div>
+  <ol id="log" tabindex="0" aria-label="記録"></ol>
   </div>
   <div class="col">
   <section id="exits" hidden>
@@ -125,6 +172,7 @@
   <section id="me" hidden>
     <div class="row"><h2>ログイン中</h2><button id="logout" type="button">ログアウト</button></div>
     <p id="mename"></p>
+    <div id="capguide" hidden><p>キャプチャするには、PVE のホストで次を実行して、このユーザーをグループに入れます。30 秒ほどで反映されます</p><code></code></div>
     <details id="audit" hidden><summary>操作の記録</summary><p>web を起動してからの、直近 200 件です。すべての記録は、ホストの journal にあります</p><ol id="auditlist"></ol></details>
   </section>
   <p id="about"><span id="version">Bridgedeck</span><a href="https://github.com/zelogx/bridgedeck" target="_blank" rel="noopener noreferrer">ソースコード（AGPL-3.0）</a></p>

@@ -14,8 +14,8 @@ esbuild web/main.ts --bundle --minify --format=iife --target=es2020 --log-level=
 if [ "$1" = test ]; then
   tsc -p web
   T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-  esbuild web/model.test.ts web/i18n.test.ts --bundle --platform=node --format=cjs --log-level=warning --outdir="$T"
-  node --test "$T/model.test.js" "$T/i18n.test.js" | grep -E '^(not ok|# (pass|fail))'
+  esbuild web/*.test.ts --bundle --platform=node --format=cjs --log-level=warning --outdir="$T"
+  node --test "$T"/*.test.js | grep -E '^(not ok|# (pass|fail))'
   [ "${PIPESTATUS[0]}" = 0 ]
   # && でつなぐと、vet の失敗では set -e が効かず、テストを飛ばして成功になる
   go vet ./...

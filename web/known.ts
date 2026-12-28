@@ -12,7 +12,7 @@ const PORTS: Record<string, string> = {
 };
 // 仕組みを支える通信の名前。一覧の「UDP 5405」などに添える
 const INFRA: Record<string, string> = {
-  "UDP 5405": "corosync", "TCP 179": "BGP", "UDP 3784": "BFD", "UDP 4789": "VXLAN", "UDP 6081": "Geneve", "UDP 51820": "WireGuard",
+  "UDP 5405": "corosync", "TCP 179": "BGP", "TCP 3260": "iSCSI", "UDP 3784": "BFD", "UDP 4789": "VXLAN", "UDP 6081": "Geneve", "UDP 51820": "WireGuard",
   "UDP 500": "IKE", "UDP 4500": "IPsec NAT-T", "UDP 2152": "GTP-U", "UDP 2123": "GTP-C", "UDP 8805": "PFCP",
 };
 export const infraName = (service: string) => INFRA[service] ?? "";

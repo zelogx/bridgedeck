@@ -2,6 +2,7 @@
 // © 2026 Zelogx
 
 // 地図。外から始まった接続を国ごとに見せ、こちらから出た通信は控えめに重ねる。
+import { clock } from "./clock";
 import { locale, T } from "./i18n";
 import { Country, Model } from "./model";
 import { SHAPES, SPOTS, WORLD } from "./world";
@@ -44,7 +45,7 @@ export class WorldMap {
     }
     g.restore();
 
-    const home = at(this.model.home), now = performance.now();
+    const home = at(this.model.home), now = clock.now();
     this.spots = [];
     for (const c of [...list].reverse()) {
       const p = at(c.code);

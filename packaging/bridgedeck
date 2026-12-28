@@ -21,6 +21,11 @@ usage() {
       --geo / --no-geo     国と運営元のデータ（DB-IP Lite、約 18MB）を取ってくるか（既定: たずねる）
       --local-only         外への問い合わせ（自分のパブリック IP、回線の種類、相手の名前の逆引き）をしない
   status     動いているかを確かめる
+  diagnose   つながらなかった TCP の接続が、どこで止まったかを調べる（--json でプログラム向け）
+  mcp        AI のための MCP サーバー（標準入出力）。見るだけで、操作はできない。つなぎ方は README
+  tunnel ID [ポート]
+             VM・CT の管理画面を、PC のブラウザで開けるようにする（SSH と一緒に使う。Ctrl+C で終わる）
+  explain    通信をどこで、どう数えているかと、diagnose の読み方（AI に調べさせるときも、これを読ませる）
   geo        国と運営元のデータを、新しいものにする
   cert       証明書を作り直す（期限が近ければ自動で行う）
   block enable|disable|list|clear
@@ -44,6 +49,12 @@ Usage: bridgedeck <command>
       --geo / --no-geo     download country and operator data (DB-IP Lite, about 18 MB) or not (default: ask)
       --local-only         no external queries (own public IP, connection type, reverse DNS of peers)
   status     check that everything is running
+  diagnose   find where failed TCP connections stopped (--json for programs)
+  mcp        MCP server for AI assistants (stdio). Read-only. See the README for how to connect
+  tunnel ID [PORT]
+             let the browser on your PC open the admin page of a VM or CT (use it over SSH; Ctrl+C ends it)
+  explain    how and where traffic is counted, and how to read diagnose
+             (also for AI assistants that debug this host)
   geo        update the country and operator data
   cert       renew the certificate (done automatically before it expires)
   block enable|disable|list|clear
@@ -123,6 +134,23 @@ undo() {
   stop_all; bd_cleanup; exit 1
 }
 
+# PVE の FW が、画面のポートを止めそうか。見るだけで、ルールは足さない。設定を読めないときは「止めそう」とする
+fw_blocks() {
+  local c n r
+  pve-firewall status 2>/dev/null | grep 'Status: enabled' >/dev/null || return 1
+  c=$(pvesh get /cluster/firewall/options --output-format json 2>/dev/null) || return 0
+  n=$(pvesh get "/nodes/$1/firewall/options" --output-format json 2>/dev/null) || return 0
+  r=$(pvesh get /cluster/firewall/rules --output-format json 2>/dev/null; echo; pvesh get "/nodes/$1/firewall/rules" --output-format json 2>/dev/null) || return 0
+  printf '%s\n%s\n%s\n' "$c" "$n" "$r" | perl -MJSON -e '
+    my $port = shift; my ($c, $n, @r) = map { decode_json($_) } grep { /\S/ } <STDIN>;
+    exit 1 if !($n->{enable} // 1) || ($c->{policy_in} // "DROP") eq "ACCEPT";
+    for my $x (map { @$_ } @r) { # このポートを開けるルールが、もうあるか
+      next unless $x->{enable} && $x->{type} eq "in" && $x->{action} eq "ACCEPT" && ($x->{proto} // "") =~ /^(tcp|6)$/;
+      for (split /,/, $x->{dport} // "") { my ($a, $b) = split /:/; next unless $a =~ /^\d+$/; $b //= $a; exit 1 if $b =~ /^\d+$/ && $a <= $port && $port <= $b }
+    }
+    exit 0' "$2" 2>/dev/null || [ $? != 1 ]
+}
+
 setup() {
   local node name ip port=8787 guests=all geo=ask opts="-public-ip -line -rdns" a i
   node=$(hostname); name="bridgedeck-$node.internal"
@@ -165,6 +193,21 @@ C
   systemctl enable -q --now bridgedeck.service
   i=0; until reach "$name" "$port" && systemctl is-active -q bridgedeck-collector.service; do i=$((i + 1)); [ $i -lt 40 ] || { t "画面か、通信の集計が始まりません" "The web page or the collector did not start" >&2; exit 1; }; sleep .5; done
   trap - EXIT INT TERM
+  local fw="" k=2 lan
+  if fw_blocks "$node" "$port"; then
+    lan=$(ip -4 route show scope link src "$ip" 2>/dev/null | awk '$1 ~ "/" {print $1; exit}') || true
+    fw="pvesh create /nodes/$node/firewall/rules --type in --action ACCEPT --proto tcp \\
+       --dport $port --source ${lan:-$(t "<PC のネットワーク>" "<network of your PC>")} --enable 1 --comment Bridgedeck"
+    fw="$(t "2. PVE のファイアウォールが有効です。画面を開く PC から、$port/tcp を許可してください（setup はルールを足しません）
+     $fw
+   --source は、PC のいるネットワークに合わせてください（VPN から開くなら、VPN のネットワーク）
+   このルールは bridgedeck uninstall では消えません" "2. The PVE firewall is enabled. Allow $port/tcp from the PC with your browser (setup does not add rules)
+     $fw
+   Set --source to the network your PC is on (if you connect over a VPN, the VPN network)
+   bridgedeck uninstall does not remove this rule")
+"
+    k=3
+  fi
   if [ "$BD_LANG" = ja ]; then
   cat <<M
 
@@ -172,12 +215,15 @@ C
 
 1. ブラウザを使う PC の hosts に、次の 1 行を足してください
      $ip $name
-2. 開く: https://$name:$port/
+${fw}$k. 開く: https://$name:$port/
    PVE のアカウントでログインします。証明書は PVE の CA で署名しています
    IP アドレスでは開けません（PVE 本体のログイン情報が Bridgedeck に届かないようにするため）
    hosts を変えられないときは: ssh -L $port:localhost:$port root@$ip として https://localhost:$port/ を開く
-3. キャプチャできる人を決めるには:
-     pveum user modify <ユーザー> --append --groups bridgedeck-capture
+$((k + 1)). キャプチャできる人は、まだいません（root も入っていません。入れ直したときも、もう一度加えます）
+   加えるには（root@pam は、使う人に合わせて変えてください）:
+     pveum user modify root@pam --append --groups bridgedeck-capture
+
+$((k + 2)). つながらない通信があるときは: bridgedeck diagnose
 
 M
   else
@@ -187,17 +233,19 @@ Done.
 
 1. Add this line to the hosts file of the PC with your browser
      $ip $name
-2. Open: https://$name:$port/
+${fw}$k. Open: https://$name:$port/
    Log in with your PVE account. The certificate is signed by the PVE CA
    It cannot be opened by IP address (so that the login cookie of PVE itself never reaches Bridgedeck)
    If you cannot edit hosts: ssh -L $port:localhost:$port root@$ip and open https://localhost:$port/
-3. To allow someone to capture packets:
-     pveum user modify <user> --append --groups bridgedeck-capture
+$((k + 1)). Nobody can capture packets yet (not even root; after a reinstall, add users again)
+   To allow someone (change root@pam to the user you want):
+     pveum user modify root@pam --append --groups bridgedeck-capture
+
+$((k + 2)). When something does not connect: bridgedeck diagnose
 
 M
   fi
   [ -z "$opts" ] || t "外への問い合わせ（パブリック IP、回線の種類、逆引き）は有効です。やめるには $D/bridgedeck.conf の WEB_OPTS を空にしてください" "External queries (public IP, connection type, reverse DNS) are on. To turn them off, empty WEB_OPTS in $D/bridgedeck.conf"
-  if pve-firewall status 2>/dev/null | grep 'Status: enabled' >/dev/null; then t "PVE のファイアウォールが有効です。開けないときは、ホストの $port/tcp を許可してください" "The PVE firewall is enabled. If the page does not open, allow $port/tcp on the host"; fi
 }
 
 status() {
@@ -216,6 +264,50 @@ status() {
   echo "  $(t 国のデータ "Country data"): ${s:-$(t なし none)}"
   [ $bad = 0 ] || echo "$(t 調べるには "To investigate"): journalctl -u 'bridgedeck*' -n 50"
   return $bad
+}
+
+diagnose() {
+  need_setup
+  local q="text=$BD_LANG"
+  case ${1:-} in "") ;; --json) q="";; *) die "$(t "使えるのは diagnose [--json] です" "Usage: diagnose [--json]")";; esac
+  curl -fsS --max-time 10 --unix-socket /run/bridgedeck-web/diagnose.sock "http://localhost/diagnose?$q" 2>/dev/null || die "$(t "画面のサービスが動いていません。bridgedeck status で確かめてください" "The web service is not running. Check with: bridgedeck status")"
+}
+
+# ゲストの管理画面までの道を探し、127.0.0.1 で待ち受ける。PC からは ssh -L で届く。
+# ホストが同じネットワークにいなければ、同じつなぎ先にいる CT のネットワークを借りる。設定は何も変えない
+tunnel() {
+  need_setup
+  local id=${1:-} port=${2:-443} at=${3:-18443} l ip host via c p x
+  [[ $id =~ ^[0-9]{1,9}$ && $port =~ ^[0-9]{1,5}$ && $at =~ ^[0-9]{1,5}$ ]] || die "$(t "使い方: bridgedeck tunnel <VM・CT の番号> [管理画面のポート（既定 443）]" "Usage: bridgedeck tunnel <VM or CT number> [port of the admin page (default 443)]")"
+  x='exec 3<>"/dev/tcp/$0/$1"'
+  if ss -Hltn "sport = :$at" | grep . >/dev/null; then die "$(t "ポート $at は使われています。前に開いた tunnel が残っていないか確かめてください" "Port $at is in use. Check for a tunnel that is still open")"; fi
+  l=$(curl -fsS --max-time 10 --unix-socket /run/bridgedeck-web/diagnose.sock "http://localhost/consoles?vmid=$id" 2>/dev/null) || die "$(t "画面のサービスが動いていません。bridgedeck status で確かめてください" "The web service is not running. Check with: bridgedeck status")"
+  [ -n "$l" ] || die "$(t "$id の IP アドレスがまだ分かりません。番号が正しいか、動いているかを確かめ、少し待ってください" "The IP address of $id is not known yet. Check the number and that it is running, and wait a moment")"
+  local web=https; [ "$port" != 80 ] || web=http
+  ready() { t "開きました（$1:$port、$2）。PC のブラウザで $web://localhost:8443 を開いてください。終わるときは Ctrl+C" "Open ($1:$port, $2). Open $web://localhost:8443 in the browser on your PC. Press Ctrl+C to end"; }
+  while read -r ip host via; do
+    # ホストが同じネットワークにいないときは、直接はつながない（同じ IP の、別の機器に届くことがある）
+    if [ "$host" = host ] && timeout 3 bash -c "$x" "$ip" "$port" 2>/dev/null; then
+      ready "$ip" "$(t ホストから直接 "directly from the host")"
+      exec socat "TCP-LISTEN:$at,bind=127.0.0.1,fork,reuseaddr" "TCP:$ip:$port"
+    fi
+    for c in ${via//,/ }; do
+      [ "$c" != - ] && p=$(lxc-info -n "$c" -pH 2>/dev/null) && [ -n "$p" ] || continue
+      case $(nsenter -t "$p" -n ip -4 route get "$ip" 2>/dev/null) in ""|*" via "*) continue;; esac
+      nsenter -t "$p" -n timeout 3 bash -c "$x" "$ip" "$port" 2>/dev/null || continue
+      ready "$ip" "$(t "CT $c のネットワークを通って" "through the network of CT $c")"
+      exec socat "TCP-LISTEN:$at,bind=127.0.0.1,fork,reuseaddr" "EXEC:nsenter -t $p -n socat - TCP\\:$ip\\:$port"
+    done
+  done <<< "$l"
+  die "$(t "$id のポート $port に届く道が見つかりません。管理画面のポートが違うか、同じネットワークに、ホストも動いている CT もいません" "Found no way to port $port of $id. The port may be wrong, or neither the host nor a running CT is on the same network")"
+}
+
+# AI からの入力を受けるので、root のままでは動かさない。ソケットの持ち主（web のユーザー）になってから始める
+mcp() {
+  local s=/run/bridgedeck-web/diagnose.sock id
+  { need_setup; } >&2
+  id=$(stat -c %u $s 2>/dev/null) && [ "$id" != 0 ] || die "$(t "画面のサービスが動いていません。bridgedeck status で確かめてください" "The web service is not running. Check with: bridgedeck status")"
+  cd / && exec env -i PATH=/usr/bin:/bin setpriv --reuid="$id" --regid="$id" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all $L/bridgedeck-mcp
 }
 
 cert() {
@@ -256,12 +348,13 @@ main() {
   local c=${1:-help}; [ $# = 0 ] || shift
   case $c in
     help|-h|--help) usage; return 0;;
+    explain) c=COUNTING; [ "$BD_LANG" != ja ] || c=COUNTING_jp; cat "/usr/share/doc/bridgedeck/$c.md"; return;;
     version|--version) $L/bridgedeck-web --version; return 0;;
   esac
   [ "$(id -u)" = 0 ] || die "$(t "root で実行してください" "Run this as root")"
   umask 022
   case $c in
-    setup|status|cert|block|sink|uninstall) "$c" "$@";;
+    setup|status|diagnose|tunnel|mcp|cert|block|sink|uninstall) "$c" "$@";;
     geo) need_setup; get_geo; systemctl try-restart bridgedeck-web.service;;
     *) usage >&2; return 2;;
   esac

@@ -12,13 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zelogx/bridgedeck/internal/schema"
@@ -41,6 +44,7 @@ var (
 type PVE struct {
 	base, token string
 	c           http.Client
+	quiet       sync.Map // VMID → ゲストエージェントが答えないので、待っている間（silence）
 }
 
 // NewPVE は、dir の ca.pem と token を使う。
@@ -202,8 +206,8 @@ func (p *PVE) Guests(ctx context.Context, node string) ([]schema.Guest, error) {
 
 var netKey = regexp.MustCompile(`^net([0-9]+)$`)
 
-// Bridges は、VM・CT の設定にある、NIC の番号 → つなぎ先のブリッジ。kind は tap か veth。
-func (p *PVE) Bridges(ctx context.Context, node, kind string, vmid int) (map[string]string, error) {
+// nets は、VM・CT の設定にある、NIC の番号 → 設定の文字列。kind は tap か veth。
+func (p *PVE) nets(ctx context.Context, node, kind string, vmid int) (map[string]string, error) {
 	typ := map[string]string{"tap": "qemu", "veth": "lxc"}[kind]
 	if typ == "" {
 		return nil, errors.New("unknown kind of NIC")
@@ -214,14 +218,193 @@ func (p *PVE) Bridges(ctx context.Context, node, kind string, vmid int) (map[str
 	}
 	out := map[string]string{}
 	for k, v := range conf {
+		if m := netKey.FindStringSubmatch(k); m != nil {
+			if s, ok := v.(string); ok {
+				out[m[1]] = s
+			}
+		}
+	}
+	return out, nil
+}
+
+// Bridges は、NIC の番号 → つなぎ先のブリッジ。
+func (p *PVE) Bridges(ctx context.Context, node, kind string, vmid int) (map[string]string, error) {
+	l, err := p.nets(ctx, node, kind, vmid)
+	out := map[string]string{}
+	for i, s := range l {
+		for _, f := range strings.Split(s, ",") {
+			if b, ok := strings.CutPrefix(f, "bridge="); ok {
+				out[i] = b
+			}
+		}
+	}
+	return out, err
+}
+
+// MACs は、NIC の番号 → ゲストの MAC。VM は「virtio=MAC」、CT は「hwaddr=MAC」の形で入っている。
+func (p *PVE) MACs(ctx context.Context, node, kind string, vmid int) (map[string]string, error) {
+	l, err := p.nets(ctx, node, kind, vmid)
+	out := map[string]string{}
+	for i, s := range l {
+		if m := macOf(s); m != "" {
+			out[i] = m
+		}
+	}
+	return out, err
+}
+
+func macOf(conf string) string {
+	for _, f := range strings.Split(conf, ",") {
+		_, v, _ := strings.Cut(f, "=")
+		if m, err := net.ParseMAC(v); err == nil && len(m) == 6 {
+			return m.String()
+		}
+	}
+	return ""
+}
+
+// NICAddr は、ゲストの NIC の IP と、設定に書いてあるゲートウェイ。
+type NICAddr struct {
+	IPs     []string
+	Gateway string
+}
+
+type iface struct {
+	HWAddr string // CT
+	MAC    string `json:"hardware-address"` // VM（CT にもある）
+	Inet   string
+	IPs    []struct {
+		IP string `json:"ip-address"`
+	} `json:"ip-addresses"`
+}
+
+// agentOn は、PVE の設定の agent が有効か。「1」「enabled=1,fstrim_cloned_disks=1」など。
+func agentOn(s string) bool {
+	for i, f := range strings.Split(s, ",") {
+		if i == 0 && f == "1" || f == "enabled=1" {
+			return true
+		}
+	}
+	return false
+}
+
+// 答えないエージェントに、次に聞くまで。待つのに 3 秒かかるので、続けて答えなければ倍に延ばす。
+// VM の起動の直後は必ず答えないので、最初は短くする
+const (
+	agentSoon = 15 * time.Second
+	agentRest = 10 * time.Minute
+)
+
+type silence struct {
+	until time.Time
+	wait  time.Duration
+}
+
+func (s silence) next(now time.Time) silence {
+	w := min(max(2*s.wait, agentSoon), agentRest)
+	return silence{now.Add(w), w}
+}
+
+// askAgent は、VM の中のゲストエージェントに IP を聞く。答えなくても、失敗とはしない。
+func (p *PVE) askAgent(ctx context.Context, node string, vmid int, conf map[string]any, add func(i, ip string)) {
+	v, _ := p.quiet.Load(vmid)
+	was, _ := v.(silence)
+	if time.Now().Before(was.until) {
+		return
+	}
+	var r struct{ Result []iface }
+	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/qemu/%d/agent/network-get-interfaces", url.PathEscape(node), vmid), nil, &r); err != nil {
+		p.quiet.Store(vmid, was.next(time.Now()))
+		return
+	}
+	p.quiet.Delete(vmid)
+	for k, v := range conf {
 		m := netKey.FindStringSubmatch(k)
 		s, ok := v.(string)
 		if m == nil || !ok {
 			continue
 		}
-		for _, f := range strings.Split(s, ",") {
-			if b, ok := strings.CutPrefix(f, "bridge="); ok {
-				out[m[1]] = b
+		for _, n := range r.Result { // VM の中で作られた NIC（Docker など）は、MAC が合わないので入らない
+			if n.MAC != "" && strings.Contains(strings.ToLower(s), "="+strings.ToLower(n.MAC)) {
+				for _, x := range n.IPs {
+					add(m[1], x.IP)
+				}
+			}
+		}
+	}
+}
+
+var ipconfKey = regexp.MustCompile(`^ipconfig([0-9]+)$`)
+
+// Addrs は、NIC の番号 → ゲストの IP。CT は、動いているものがいま持つ IP。VM は、cloud-init に固定で書いた IP も使う。
+// VM は、PVE の設定で QEMU ゲストエージェントが有効なら、それに聞く（読むだけ）。
+// 通信していないゲストの IP も分かる。
+func (p *PVE) Addrs(ctx context.Context, node, kind string, vmid int) (map[string]NICAddr, error) {
+	out := map[string]NICAddr{}
+	add := func(i, s string) {
+		s, _, _ = strings.Cut(s, "/")
+		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" && !a.IsLoopback() && !a.IsLinkLocalUnicast() && !a.IsUnspecified() && !slices.Contains(out[i].IPs, a.String()) {
+			x := out[i]
+			x.IPs = append(x.IPs, a.String())
+			out[i] = x
+		}
+	}
+	gateway := func(i, s string) {
+		if a, err := netip.ParseAddr(s); err == nil {
+			x := out[i]
+			x.Gateway = a.String()
+			out[i] = x
+		}
+	}
+	if kind == "tap" {
+		var conf map[string]any
+		if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/qemu/%d/config?current=1", url.PathEscape(node), vmid), nil, &conf); err != nil {
+			return nil, err
+		}
+		if agentOn(fmt.Sprint(conf["agent"])) { // 数値の 1 で返ることもある
+			p.askAgent(ctx, node, vmid, conf, add)
+		}
+		for k, v := range conf {
+			m := ipconfKey.FindStringSubmatch(k)
+			s, ok := v.(string)
+			if m == nil || !ok {
+				continue
+			}
+			for _, f := range strings.Split(s, ",") {
+				if x, ok := strings.CutPrefix(f, "ip="); ok {
+					add(m[1], x)
+				} else if x, ok := strings.CutPrefix(f, "ip6="); ok {
+					add(m[1], x)
+				} else if x, ok := strings.CutPrefix(f, "gw="); ok {
+					gateway(m[1], x)
+				}
+			}
+		}
+		return out, nil
+	}
+	nets, err := p.nets(ctx, node, kind, vmid)
+	if err != nil {
+		return nil, err
+	}
+	var l []iface
+	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/lxc/%d/interfaces", url.PathEscape(node), vmid), nil, &l); err != nil {
+		return nil, err
+	}
+	for i, conf := range nets { // CT の中で作られた NIC（Docker など）は、MAC が合わないので入らない
+		mac := macOf(conf)
+		for _, f := range strings.Split(conf, ",") {
+			if x, ok := strings.CutPrefix(f, "gw="); ok {
+				gateway(i, x)
+			}
+		}
+		for _, n := range l {
+			if mac != "" && strings.EqualFold(n.HWAddr, mac) {
+				for _, x := range n.IPs {
+					add(i, x.IP)
+				}
+				if len(n.IPs) == 0 { // 古い PVE
+					add(i, n.Inet)
+				}
 			}
 		}
 	}

@@ -16,6 +16,9 @@ export function setSession(s: Session): void {
   session = s;
   $("me").hidden = !s.login;
   $("mename").textContent = T`${srv(s.user)}（${[s.capture && T("キャプチャ"), s.block && T("ブロック")].filter(Boolean).join(T("と")) ? T`${[s.capture && T("キャプチャ"), s.block && T("ブロック")].filter(Boolean).join(T("と"))}ができます` : T("見るだけ")}）`;
+  // 名前は root のシェルに貼られるので、普通の文字だけのときに限って入れる
+  $("capguide").hidden = !s.login || s.capture;
+  $("capguide").querySelector("code")!.textContent = `pveum user modify ${/^\w[\w.+-]*@\w[\w.-]*$/.test(s.user) ? s.user : T("<ユーザー>")} --append --groups bridgedeck-capture`;
   $("audit").hidden = !(s.capture || s.block) || !s.login;
   $("dnsbox").hidden = !s.capture;
   if (!s.capture && !s.block) ($("audit") as HTMLDetailsElement).open = false;

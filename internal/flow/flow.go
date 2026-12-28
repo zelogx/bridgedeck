@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"sort"
 
@@ -37,7 +38,7 @@ type rawKey struct {
 type rawVal struct {
 	Bytes, Pkts           uint64
 	SYN, SYNACK, RST, ISN uint32
-	ZeroWin, Pad          uint32
+	ZeroWin, FIN          uint32 // FIN は、eBPF の中だけで使う印
 }
 type macKey struct {
 	Ifindex uint32
@@ -171,6 +172,18 @@ func (c *Collector) NICs() []schema.NIC {
 	return out
 }
 
+// LearnMACs は、NIC の名前ごとに、ゲストの MAC を教わる（PVE の設定にあるもの）。
+// 取り付けたときにブリッジが忘れていて、その後も黙っているゲストに届いたものを、ゲスト宛てと数えるため。
+func (c *Collector) LearnMACs(macs map[string]string) {
+	for idx, a := range c.attached {
+		m, err := net.ParseMAC(macs[a.nic.Name])
+		if err != nil || len(m) != 6 || m[0]&1 != 0 { // 個別の宛先だけ
+			continue
+		}
+		_ = c.coll.Maps["bd_macs"].Put(macKey{Ifindex: uint32(idx), MAC: [6]byte(m)}, uint8(1))
+	}
+}
+
 func (c *Collector) attach(n nic.NIC) (*attached, error) {
 	a := &attached{nic: n}
 	// ゲストが何か送る前に届いた通信も、ゲスト宛てと分かるようにする。
@@ -241,13 +254,13 @@ func (c *Collector) Read(limit int) (schema.FlowsDelta, error) {
 		d.Flows = append(d.Flows, k.flow(n, v))
 	}
 	sort.Slice(d.Flows, func(i, j int) bool { return d.Flows[i].Bytes > d.Flows[j].Bytes })
-	if len(d.Flows) > limit {
-		for _, f := range d.Flows[limit:] {
-			d.Others.Bytes += f.Bytes
-			d.Others.Pkts += f.Pkts
-		}
-		d.Flows, d.Truncated = d.Flows[:limit], true
+	var cut []schema.Flow
+	d.Flows, cut = keep(d.Flows, limit)
+	for _, f := range cut {
+		d.Others.Bytes += f.Bytes
+		d.Others.Pkts += f.Pkts
 	}
+	d.Truncated = len(cut) > 0
 	if d.Flows == nil {
 		d.Flows = []schema.Flow{}
 	}
@@ -266,6 +279,23 @@ func (c *Collector) Read(limit int) (schema.FlowsDelta, error) {
 	}
 	c.nics = nics
 	return d, nil
+}
+
+// keep は、量の多い順に並んだ l を limit 件に絞る。接続の始まりと拒否は、量が少なくても
+// 「つながらない」を調べるのに要るので、limit の半分まで余分に残す。
+func keep(l []schema.Flow, limit int) (out, cut []schema.Flow) {
+	if len(l) <= limit {
+		return l, nil
+	}
+	out = l[:limit:limit]
+	for _, f := range l[limit:] {
+		if f.Flags.SYN+f.Flags.SYNACK+f.Flags.RST > 0 && len(out) < limit+limit/2 {
+			out = append(out, f)
+		} else {
+			cut = append(cut, f)
+		}
+	}
+	return out, cut
 }
 
 func (c *Collector) readNICs() (map[nicKey]nicVal, error) {

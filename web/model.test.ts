@@ -2,6 +2,7 @@
 // © 2026 Zelogx
 
 import { Mask } from "./demo";
+import { Stops } from "./stops";
 import { hops, icmpMeaning, inNet, tcpOptions } from "./model";
 import { Conv, findings, outcome, Stats } from "./stats";
 import test from "node:test";
@@ -146,7 +147,7 @@ test("印がなければポートで推定し、印が違えば別の通信と�
 test("ルーターが中継した IP を、ルーターの IP と間違えない", () => {
   const m = nat(40000, "aa", "aa");
   assert.equal(m.nodes.get("p8.8.8.8")!.kind, "wan");
-  assert.equal(m.nodes.get("g3")!.sub, "10.9.0.1, 192.168.0.3");
+  assert.equal(m.nodes.get("g3")!.sub, "192.168.0.3, 10.9.0.1"); // NIC の順
 });
 
 test("ルーター自身との通信は、通り抜けにしない", () => {
@@ -367,6 +368,14 @@ test("一斉送信は、同じブリッジのほかのゲストに届くはず�
   assert.equal(m.casts.size, 0);
 });
 
+test("一斉送信の丸は、ブリッジごとに分ける", () => {
+  const m = new Model(), n = (vmid: number, nic: string, bridge?: string) => ({ vmid, nic, name: "x", kind: "veth", bridge });
+  m.setNics([n(1, "net0", "vmbr0"), n(2, "net0", "vmbr0"), n(2, "net1", "vnetpj01"), n(3, "net0")], 0);
+  m.apply(delta(flow({ dst: "192.168.1.255", proto: 17 }), flow({ vmid: 2, src: "192.168.1.2", dst: "224.0.0.251", proto: 17 }), flow({ vmid: 2, nic: "net1", src: "172.16.1.2", dst: "255.255.255.255", proto: 17 }), flow({ vmid: 3, src: "10.0.0.3", dst: "ff02::1", proto: 17 })), 0);
+  assert.deepEqual([...m.nodes.values()].filter(x => x.kind === "cast").map(x => [x.id, x.sub]), [["cast:vmbr0", "vmbr0"], ["cast:vnetpj01", "vnetpj01"], ["cast", ""]]);
+  assert.deepEqual([...m.edges.keys()].sort(), ["cast:vmbr0|g1", "cast:vmbr0|g2", "cast:vnetpj01|g2", "cast|g3"]);
+});
+
 test("止めている相手の判定: 範囲・対象のゲスト・期限", () => {
   assert.ok(inNet("1.2.3.9", "1.2.3.0/24") && !inNet("1.2.4.9", "1.2.3.0/24") && inNet("250.2.3.4", "250.2.3.4/32") && !inNet("::1", "1.2.3.0/24"));
   const m = two(), r = { rst: true, since: 0, until: 0, by: "", hits: 0 };
@@ -454,7 +463,7 @@ test("入れ子の PVE どうしの corosync と VRRP は、線と一斉送信�
   m.setNeighbors([{ vmid: 13, nic: "net0", ip: "10.0.0.13" }, { vmid: 14, nic: "net0", ip: "10.0.0.14" }], 0);
   m.apply(delta(flow({ vmid: 13, src: "10.0.0.13", dst: "10.0.0.14", proto: 17, sport: 5405, dport: 5405 }), flow({ vmid: 13, src: "10.0.0.13", dst: "224.0.0.18", proto: 112, sport: 0, dport: 0 })), 1000);
   assert.deepEqual([...m.edges.get("g13|g14")!.services.keys()], ["UDP 5405"]);
-  assert.deepEqual([...m.edges.get("cast|g13")!.services.keys()], ["VRRP"]);
+  assert.deepEqual([...m.edges.get("cast:vmbr0|g13")!.services.keys()], ["VRRP"]);
 });
 
 test("待たされているゲストは、ホストの CPU の空きから、疑うところを分ける", () => {
@@ -468,4 +477,163 @@ test("待たされているゲストは、ホストの CPU の空きから、疑
   assert.deepEqual(m.suspect("g2", 0), { kind: "disk", others: 1 });
   assert.equal(m.suspect("g4", 0), undefined);
   assert.equal(m.host(60_000), undefined);
+});
+
+test("新しい接続を、行きと帰りで 2 回数えず、始めた側を覚える", () => {
+  const m = two(); m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  const go = (sport: number, o: Partial<Flow> = {}) => flow({ vmid: 1, src: "10.0.0.1", dst: "10.0.0.2", sport, dport: 80, dir: "out", ...o }), back = (sport: number, o: Partial<Flow> = {}) => flow({ vmid: 2, src: "10.0.0.2", dst: "10.0.0.1", sport: 80, dport: sport, dir: "out", ...o });
+  const run = (now: number, ...flows: Flow[]) => { m.apply({ interval_ms: 2000, others: { bytes: 0, pkts: 0 }, truncated: false, flows }, now); return [...m.edges.values()].flatMap(e => [...e.services.values()]).map(s => [s.fresh, s.init]); };
+  assert.deepEqual(run(0, go(5000), go(5001), back(5000)), [[2, "g1"]]);
+  assert.deepEqual(run(2000, go(5000), back(5000), back(5001)), [[0, "g1"]]);
+  // 返事のほうが先に並んでいても、始めた側を間違えない
+  assert.deepEqual(run(4000, back(5002, { tcp_flags: { syn: 0, synack: 1, rst: 0 } }), go(5002)), [[1, "g1"]]);
+});
+
+test("行きと帰りが同じ集計に入った UDP でも、始めた側を取り違えない", () => {
+  const go = (sport: number, dport: number) => flow({ proto: 17, src: "10.0.0.1", dst: "192.0.2.5", sport, dport, dir: "out" }), back = (sport: number, dport: number) => flow({ proto: 17, src: "192.0.2.5", dst: "10.0.0.1", sport: dport, dport: sport, dir: "in" });
+  const init = (...steps: Flow[][]) => { const m = two(); m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }], 0); let r = ""; steps.forEach((flows, i) => { m.apply(delta(...flows), i * 2000); for (const e of m.edges.values()) for (const s of e.services.values()) if (s.fresh) r += `${s.init} `; }); return r.trim(); };
+  assert.equal(init([back(123, 123), go(123, 123)]), "g1"); // 返事のほうが先に並んでいる
+  assert.equal(init([go(123, 123), back(123, 123)]), "g1");
+  assert.equal(init([back(40000, 53), go(40000, 53)]), "g1");
+  assert.equal(init([go(53, 40000), back(53, 40000)]), "p192.0.2.5"); // 外からゲストの 53 番へ
+  assert.equal(init([back(123, 123)], [go(123, 123)]), "p192.0.2.5"); // 外からが先に見えたときは、そのまま
+});
+
+test("ゲストの間で止まり、相手に届いていないことが分かる", () => {
+  const m = two(); m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  const syn = { syn: 1, synack: 0, rst: 0 }, e = () => m.edges.get("g1|g2")!, s = () => e().services.get("TCP 22")!;
+  const go = (sport: number) => flow({ sport, dport: 22, tcp_flags: syn }), got = (sport: number) => flow({ vmid: 2, dir: "in", sport, dport: 22, tcp_flags: syn });
+  m.apply(delta(go(5000)), 0); assert.equal(m.halted(s(), 0), false); // まだ分からない
+  m.apply(delta(), 2000); assert.equal(m.halted(s(), 2000), false);
+  m.apply(delta(), 4000); assert.equal(m.halted(s(), 4000), true); assert.deepEqual(m.stuck(e(), 4000), ["g1"]);
+  m.apply(delta(go(5001), got(5001)), 6000); assert.equal(m.halted(s(), 9000), false); // 届いた
+  m.apply(delta(go(5002)), 20000); m.apply(delta(got(5002)), 22000); assert.equal(m.halted(s(), 24000), false); // 入る側が、次の集計で見えた
+  // 逆向きも止まっていれば、両側から
+  const b = two(); b.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  b.apply(delta(go(1), flow({ dport: 80, tcp_flags: syn }), flow({ vmid: 2, src: "10.0.0.2", dst: "10.0.0.1", dport: 443, tcp_flags: syn })), 0); b.apply(delta(), 4000);
+  assert.deepEqual(b.stuck(b.edges.get("g1|g2")!, 4000)!.sort(), ["g1", "g2"]);
+  const c = two(); c.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0); // 同じポートどうし
+  c.apply(delta(go(1), flow({ vmid: 2, src: "10.0.0.2", dst: "10.0.0.1", dport: 22, tcp_flags: syn })), 0); c.apply(delta(), 4000);
+  assert.deepEqual(c.stuck(c.edges.get("g1|g2")!, 4000)!.sort(), ["g1", "g2"]);
+  // 数えきれずに省いた分があるときは、言わない
+  const t = two(); t.setNeighbors([{ vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  t.apply({ ...delta(go(1)), truncated: true }, 0); t.apply(delta(), 4000);
+  assert.deepEqual(t.stuck(t.edges.get("g1|g2")!, 4000), []);
+});
+
+test("届いたと分かるまで線を引かず、止まった線は消えるまで止まったまま", () => {
+  const m = two(); m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  const syn = { syn: 1, synack: 0, rst: 0 }, e = () => m.edges.get("g1|g2")!;
+  const go = (sport: number) => flow({ sport, dport: 22, tcp_flags: syn }), got = (sport: number) => flow({ vmid: 2, dir: "in", sport, dport: 22, tcp_flags: syn });
+  m.apply(delta(go(1)), 0); assert.equal(m.stuck(e(), 0), undefined); // まだ分からない
+  let t = 2000;
+  for (; t <= 44_000; t += 2000) { m.apply(delta(), t); assert.deepEqual(m.stuck(e(), t), t < 2500 ? undefined : ["g1"], `${t}`); } // 内訳は 20 秒で消える
+  assert.equal(e().services.size, 0);
+  m.apply(delta(go(2)), t); assert.deepEqual(m.stuck(e(), t), ["g1"]); // もう一度試しても、分かるまでは前のまま
+  m.apply(delta(got(2)), t += 2000); assert.deepEqual(m.stuck(e(), t), []); // 今度は届いた
+  m.apply(delta(go(3)), t += 6000); assert.deepEqual(m.stuck(e(), t), []);
+  m.apply(delta(), t += 4000); assert.deepEqual(m.stuck(e(), t), ["g1"]); // また止まるようになった
+});
+
+test("ホスト自身の IP は、持っているブリッジが分かり、名前に添える", () => {
+  const m = two();
+  m.apply(delta(flow({ dst: "172.16.16.254", dport: 8006 })), 0);
+  assert.equal(m.hostOn("172.16.16.254"), undefined);
+  m.setBridges([{ name: "vnetpj01", type: "linux-bridge", uplinks: [], ips: ["172.16.16.254"] }], []);
+  assert.equal(m.hostOn("172.16.16.254"), "vnetpj01"); assert.equal(m.hostIp("vnetpj01"), "172.16.16.254"); assert.equal(m.hostIp("vmbr0"), "");
+  assert.equal(m.nodes.get("p172.16.16.254")!.geo, "このホスト");
+});
+test("LAN の相手は、ホストの経路の先のブリッジに置く", () => {
+  const m = two(), b = (name: string, o = {}) => ({ name, type: "linux-bridge", uplinks: [] as string[], ...o });
+  m.setBridges([b("vmbr0", { uplinks: ["ens18"] }), b("vnetpj01", { vxlan: true, zone: "devpj01", zone_type: "vxlan", routed: true }), b("vnetx", { vxlan: true }), b("vmbr1"), b("vmbr2", { type: "open-vswitch", vlan_aware: false })],
+    [{ to: "0.0.0.0/0", dev: "vmbr0" }, { to: "192.168.1.0/24", dev: "vmbr0" }, { to: "172.16.96.0/24", dev: "vnetpj01" }]);
+  assert.equal(m.beyond("vnetpj01", "192.168.1.1"), "vmbr0");
+  assert.equal(m.beyond("vnetpj01", "172.16.96.50"), "vnetpj01");
+  assert.equal(m.beyond("vnetpj01", ""), "vmbr0"); // インターネットへの出口
+  assert.equal(m.beyond("vnetx", "192.168.1.1"), "vmbr0"); // ほかのノードがゲートウェイ
+  assert.equal(m.beyond("vnetx", "10.5.0.1"), "vnetx"); // 決められない
+  assert.equal(m.beyond("vmbr1", "192.168.1.1"), "vmbr1"); // ゲストのルーターの先かもしれない
+  assert.equal(m.beyond("vmbr0", "192.168.1.1"), "vmbr0"); assert.equal(m.beyond("vnetpj01", "fd00::1"), "vnetpj01");
+  assert.equal(m.kindOf("vnetpj01").join("・"), "VXLAN ゾーン（devpj01）・このホストがルーティング");
+  assert.equal(m.kindOf("vmbr0").join("・"), "Linux ブリッジ・物理側: ens18"); assert.equal(m.kindOf("vmbr1").join("・"), "Linux ブリッジ・物理 NIC なし");
+  assert.equal(m.kindOf("vmbr2").join("・"), "Open vSwitch"); assert.equal(m.kindOf("none").join("・"), "");
+});
+
+test("IP は NIC ごとに出す。通信で分からない分は、PVE に聞いたもので補う", () => {
+  const m = new Model(), n = (vmid: number, nic: string, bridge: string) => ({ vmid, nic, name: "x", kind: "veth", bridge });
+  m.setNics([n(1, "net0", "vmbr0"), n(1, "net1", "vmbr9"), n(2, "net0", "vmbr0")], 0);
+  assert.deepEqual(m.ipsOf(1, "net0"), []);
+  m.setNeighbors([{ vmid: 1, nic: "net1", ip: "10.9.0.20" }, { vmid: 2, nic: "net0", ip: "192.168.1.9" }], 0); assert.equal(m.nodes.get("g1")!.sub, "10.9.0.20");
+  m.setAddrs([{ vmid: 1, nic: "net0", ips: ["fd00::1", "192.168.1.20", "192.168.1.9"] }, { vmid: 1, nic: "net1", ips: ["10.9.0.20"] }]);
+  assert.deepEqual(m.ipsOf(1, "net0"), ["192.168.1.20", "fd00::1"]); // 192.168.1.9 は、通信でゲスト 2 のものだと分かっている
+  assert.deepEqual(m.ipsOf(1, "net1"), ["10.9.0.20"]); assert.equal(m.nodes.get("g1")!.sub, "192.168.1.20, 10.9.0.20");
+});
+
+test("片方の NIC の IP しか通信から分かっていなくても、PVE に聞いた IP は、そのゲストのものとして扱う", () => {
+  const make = () => {
+    const m = new Model(), n = (vmid: number, nic: string, bridge: string) => ({ vmid, nic, name: "x", kind: "veth", bridge });
+    m.setNics([n(1, "net0", "vmbr0"), n(1, "net1", "vpndmz"), n(2, "net0", "vmbr0")], 0); return m;
+  };
+  const own = [{ vmid: 1, nic: "net1", ip: "10.9.0.1" }], told = [{ vmid: 1, nic: "net0", ips: ["192.168.1.19"] }, { vmid: 1, nic: "net1", ips: ["10.9.0.1"] }];
+  const talk = delta(flow({ vmid: 1, dir: "out", src: "192.168.1.19", dst: "192.168.1.254" }), flow({ vmid: 1, dir: "in", src: "192.168.1.254", dst: "192.168.1.19" }));
+  for (const early of [true, false]) { // 先に届いても、通信のあとで届いても
+    const m = make(); if (early) m.setAddrs(told);
+    m.setNeighbors(own, 0); m.apply(talk, 0); if (!early) m.setAddrs(told);
+    m.setNeighbors(own, 0); m.apply(talk, 2000);
+    assert.equal(m.nodes.has("p192.168.1.19"), false); assert.equal(m.owner("192.168.1.19"), 1);
+    assert.ok(m.edges.has("g1|p192.168.1.254"));
+  }
+  const m = make(); m.setAddrs(told); m.setNeighbors([...own, { vmid: 2, nic: "net0", ip: "192.168.1.19" }], 0);
+  assert.equal(m.owner("192.168.1.19"), 2); // 実際に名乗ったゲストが優先
+  m.setNeighbors(own, 0); assert.equal(m.owner("192.168.1.19"), 1);
+  m.setAddrs([]); assert.equal(m.owner("192.168.1.19"), undefined); // 設定から消えたら忘れる
+  m.setAddrs([...told, { vmid: 2, nic: "net0", ips: ["192.168.1.19"] }]); assert.equal(m.owner("192.168.1.19"), undefined); // 2 つのゲストに書いてあれば、決めない
+});
+
+test("ARP に答えない相手が、ゲートウェイかを見分ける", () => {
+  const m = new Model(), n = (vmid: number, bridge: string) => ({ vmid, nic: "net0", name: "x", kind: "veth", bridge });
+  m.setNics([n(1, "vnetpj01"), n(2, "vmbr0"), n(3, "vmbr1")], 0);
+  m.setExits([{ bridge: "vnetpj01", ip: "10.1.0.254", gateway: "10.1.0.254" }, { bridge: "vmbr0", ip: "192.168.1.10", gateway: "192.168.1.1" }]);
+  m.setAddrs([{ vmid: 3, nic: "net0", ips: ["10.9.0.3"], gateway: "10.9.0.1" }]);
+  m.setSilent([{ vmid: 1, nic: "net0", ip: "10.1.0.254" }, { vmid: 2, nic: "net0", ip: "192.168.1.10" }, { vmid: 2, nic: "net0", ip: "192.168.1.1" }, { vmid: 3, nic: "net0", ip: "10.9.0.1" }, { vmid: 3, nic: "net0", ip: "10.9.0.77" }]);
+  assert.deepEqual(m.silent().map(q => q.gateway), [true, false, true, true, false]);
+});
+
+test("止まった接続を、FW に聞くための指定が分かる", () => {
+  const m = two(); m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }], 0);
+  m.apply(delta(flow({ dport: 22, tcp_flags: { syn: 1, synack: 0, rst: 0 } })), 0); m.apply(delta(), 4000);
+  const e = m.edges.get("g1|g2")!; m.stuck(e, 4000);
+  assert.deepEqual([...e.asks!], [["g1", { from: "10.0.0.1", to: "10.0.0.2", port: 22, proto: "tcp" }]]);
+});
+
+test("止まった場所は 1 度聞いたら覚え、答えが来るまでは前の答えを返す", async () => {
+  let n = 0; const s = new Stops(async () => { n++; return { at: n === 1 ? "host" : "out" }; }), a = { from: "10.0.0.1", to: "10.0.0.2", port: 22, proto: "tcp" }, rest = () => new Promise(f => setTimeout(f, 0));
+  assert.equal(s.get(a, 0), undefined); assert.equal(s.get(a, 10), undefined); await rest();
+  assert.equal(s.get(a, 20)!.at, "host"); assert.equal(n, 1);
+  assert.equal(s.get(a, 40_000)!.at, "host"); await rest(); assert.equal(s.get(a, 40_010)!.at, "out"); assert.equal(n, 2);
+  assert.equal(s.get(undefined, 0), undefined);
+});
+
+test("線が、ゲストのどの NIC を通っているか分かる。同じブリッジに 2 枚なら、多く流れたほう", () => {
+  const m = new Model(), n = (vmid: number, nic: string, bridge: string) => ({ vmid, nic, name: "x", kind: "tap", bridge });
+  m.setNics([n(1, "net0", "vmbr0"), n(1, "net1", "vmbr0"), n(2, "net0", "vmbr1"), n(2, "net1", "vmbr0")], 0);
+  m.setNeighbors([{ vmid: 1, nic: "net1", ip: "10.0.0.1" }, { vmid: 2, nic: "net1", ip: "10.0.0.2" }], 0);
+  const f = { nic: "net1", src: "10.0.0.1", dst: "10.0.0.2", bytes: 9000 };
+  m.apply(delta(flow(f), flow({ ...f, vmid: 2, dir: "in" })), 0);
+  const e = m.edges.get("g1|g2")!; assert.equal(m.nicOf(e, "g1", "vmbr0"), "net1"); assert.equal(m.nicOf(e, "g2", "vmbr0"), "net1"); // 受けるだけの側も
+  assert.equal(m.nicOf(e, "g2", "vmbr1"), undefined);
+  m.apply(delta(flow({ ...f, nic: "net0", bytes: 500 }), flow(f)), 2000); assert.equal(m.nicOf(e, "g1", "vmbr0"), "net1");
+  for (let i = 2; i < 12; i++) m.apply(delta(flow({ ...f, nic: "net0" })), i * 2000);
+  assert.equal(m.nicOf(e, "g1", "vmbr0"), "net0");
+});
+
+test("2 台が 2 つのブリッジで話しているとき、ブリッジごとの量が分かる", () => {
+  const m = new Model(), n = (vmid: number, nic: string, bridge: string) => ({ vmid, nic, name: "x", kind: "tap", bridge });
+  m.setNics([n(1, "net0", "vmbr0"), n(1, "net1", "vmbr1"), n(2, "net0", "vmbr0"), n(2, "net1", "vmbr1")], 0);
+  m.setNeighbors([{ vmid: 1, nic: "net0", ip: "10.0.0.1" }, { vmid: 2, nic: "net0", ip: "10.0.0.2" }, { vmid: 1, nic: "net1", ip: "10.1.0.1" }, { vmid: 2, nic: "net1", ip: "10.1.0.2" }], 0);
+  const san = { nic: "net1", src: "10.1.0.1", dst: "10.1.0.2", dport: 3260, bytes: 9000 };
+  m.apply(delta(flow({}), flow({ vmid: 2, dir: "in" }), flow(san), flow({ ...san, vmid: 2, dir: "in" })), 0);
+  const e = m.edges.get("g1|g2")!; assert.equal(e.ab, 40000);
+  assert.deepEqual([...e.over].sort(), [["vmbr0", { ab: 4000, ba: 0 }], ["vmbr1", { ab: 36000, ba: 0 }]]);
+  m.apply(delta(flow({})), 2000); assert.deepEqual([...e.over.keys()], ["vmbr0"]);
 });

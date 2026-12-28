@@ -2,14 +2,19 @@
 // © 2026 Zelogx
 
 // Canvas 2D での描画と、丸の配置。
+import { clock } from "./clock";
 import { T } from "./i18n";
 import { hide, on as demo } from "./demo";
+import { FIX_FOR, Marks } from "./aicalls";
 import { WorldMap } from "./map";
-import { Edge, Exit, GNode, Kind, Loop, Model, Port, Suspect, Zero, ZERO_TTL } from "./model";
+import { arrange, Box, clearest, Deck, footId, Net, Plan, Point, seat, Track } from "./deck";
+import { whyStopped, type Stop } from "./stops";
+import { Ask, castId, Edge, Exit, GNode, Kind, Loop, Model, Port, Suspect, Zero, ZERO_TTL } from "./model";
 
 const TAU = Math.PI * 2;
 export const COLOR: Record<Kind, string> = { guest: "#4de1c1", lan: "#8fa8ff", wan: "#ff9d5c", cast: "#8793a8", rest: "#8793a8" };
 export const LOST = "#ff5d6e";
+export const AI = "#7cc4ff"; // AI が見ている所
 export const ZERO = "#f29bff"; // ZeroWindow
 // 待たされている割合（%）→ 丸の色。5% までは緑のまま、30% で黄、60% 以上で赤
 const HEAT: [number, number[]][] = [[5, [77, 225, 193]], [30, [255, 214, 77]], [60, [255, 70, 82]]];
@@ -37,11 +42,10 @@ const grow = (part: number) => Math.sqrt(part);
 export const percent = (part: number) => `${part > 0 && part < 0.01 ? "<1" : Math.round(part * 100)}%`;
 const hash = (s: string) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0) / 2 ** 32; };
 
-const EXIT_NAME = "600 12.5px system-ui, sans-serif", EXIT_IP = "12px ui-monospace, 'SF Mono', Consolas, monospace";
+const EXIT_NAME = "600 12.5px system-ui, sans-serif", EXIT_IP = "12px ui-monospace, 'SF Mono', Consolas, monospace", SMALL_IP = "11px ui-monospace, 'SF Mono', Consolas, monospace", ROUTER = "#8f7ff0", BUD = 5; // BUD は、本体に付ける NIC の丸の半径
 // 「渡す先 → 外から見える IP」
 const exitText = (e?: Exit) => [e?.gateway, e?.public].filter(Boolean).join(" → ");
 
-interface Point { x: number; y: number }
 // from から to への曲線の制御点。行きと帰りは反対側にふくらむ
 function bend(from: Point, to: Point, via?: Point): [number, number] {
   if (via) return [2 * via.x - (from.x + to.x) / 2, 2 * via.y - (from.y + to.y) / 2]; // ちょうど via を通る
@@ -54,17 +58,31 @@ function along(from: Point, to: Point, t: number, c = bend(from, to)): [number, 
 }
 
 export type Mode = "float" | "deck" | "map";
-interface Deck { id: string; y: number; h: number; exit?: Point & { w: number; ips: string } } // id は "net" かブリッジ名
+
+interface Bud extends Body { nic: string; bridge: string; ux: number; uy: number } // 本体に付けた NIC の丸
 
 export class View {
   mode: Mode = "float";
   private world: WorldMap;
   private decks: Deck[] = [];
+  private router: Plan["router"];
+  private hosts = new Map<string, string>(); // ホスト自身の IP の相手 → その札のあるブリッジ
+  private feet = new Map<string, Body>(); // ブリッジの図で、2 つ目からの NIC の足。"g200@vmbr1" ごと
+  private plan?: Plan; private planKey = "";
+  private hold = new Map<string, { n: number; at: number }>(); // ブリッジごとに、空けておく相手の数
+  private top = 0; // スクロールした量
+  private box: HTMLElement; private rest: HTMLElement;
+  private signs = new Map<string, { x: number; y: number; w: number; name: string; ips: string }>(); // 物理 NIC の札
+  private open = new Set<string>(); // 詳細を開いたブリッジ
   private ghosts: Ghost[] = []; // 止まって、出ていくゲスト
   private moored = new Map<string, Point>(); // 入港の途中の、本来の位置
   private quiet = new Set<string>(); // 名前を省く丸（相手が多いとき）
   selected: string | null = null;
+  ai: (now: number) => Marks | null = () => null;
+  stop: (a: Ask | undefined, now: number) => Stop | undefined = () => undefined; // 止まった接続を、FW のどこが止めるか
   private hover: string | null = null;
+  private crosses: { x: number; y: number; title: string; say: () => string[] }[] = []; // いま描いた × と、その説明
+  private mouse: Point | null = null; private tip$ = document.getElementById("xtip")!; private told = "";
   private bodies = new Map<string, Body>();
   private shown = new Map<string, [number, number]>(); // なめらかにした線の太さ
   private apex = new Map<string, { x: number; y: number; text: string; color: string; alpha: number }>(); // 弧の文字
@@ -75,19 +93,34 @@ export class View {
   constructor(private canvas: HTMLCanvasElement, private model: Model, onSelect: (id: string | null) => void) {
     this.g = canvas.getContext("2d")!;
     this.world = new WorldMap(model);
+    this.box = canvas.parentElement!; this.rest = canvas.nextElementSibling as HTMLElement;
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
     canvas.addEventListener("pointermove", e => {
-      this.hover = this.hit(e.offsetX, e.offsetY);
-      canvas.style.cursor = this.hover ? "pointer" : "";
+      this.mouse = { x: e.offsetX, y: e.offsetY };
+      const cross = this.cross();
+      this.hover = cross ? null : this.hit(e.offsetX, e.offsetY + this.top); // × の説明を読む間は、ほかを暗くしない
+      canvas.style.cursor = cross ? "help" : this.hover || this.header(e.offsetX, e.offsetY + this.top) ? "pointer" : "";
     });
-    canvas.addEventListener("pointerleave", () => { this.hover = null; });
+    canvas.addEventListener("pointerleave", e => { this.hover = null; if (e.pointerType !== "touch") this.mouse = null; });
     canvas.addEventListener("click", e => {
-      const id = this.hit(e.offsetX, e.offsetY);
+      this.mouse = { x: e.offsetX, y: e.offsetY };
+      if (this.cross()) return; // 指で触ったときは、ここで説明が出る
+      const id = this.hit(e.offsetX, e.offsetY + this.top), head = id ? undefined : this.header(e.offsetX, e.offsetY + this.top);
+      if (head) {
+        if (!this.open.delete(head)) this.open.add(head);
+        try { localStorage.setItem("bridgedeck.decks", JSON.stringify([...this.open])); } catch { /* 保存できなくても動く */ }
+        return;
+      }
       this.selected = id === this.selected ? null : id;
       onSelect(this.selected);
     });
+    try { for (const x of JSON.parse(localStorage.getItem("bridgedeck.decks") ?? "[]")) if (typeof x === "string") this.open.add(x); } catch { /* 閉じたまま */ }
     requestAnimationFrame(t => this.frame(t));
+  }
+  // ブリッジの名前の行。押すと詳細を開け閉めする
+  private header(x: number, y: number): string | undefined {
+    return this.mode === "deck" ? this.decks.find(d => d.id !== "net" && x > d.x && x < d.x + Math.min(d.w, 230) && y > d.y && y < d.y + 32)?.id : undefined;
   }
 
   private resize(): void {
@@ -104,23 +137,64 @@ export class View {
       const k = Math.hypot(b.x - x, b.y - y) - b.r;
       if (k < d) { d = k; best = id; }
     }
+    if (this.mode === "deck") for (const [id, b] of this.feet) { const k = Math.hypot(b.x - x, b.y - y) - b.r; if (k < d) { d = k; best = id.split("@")[0]; } } // 足を押しても、本体を選ぶ
     return best;
+  }
+
+  private cross() {
+    const m = this.mouse; let best: (typeof this.crosses)[number] | undefined, d = 15;
+    if (m) for (const c of this.crosses) { const k = Math.hypot(c.x - m.x, c.y - this.top - m.y); if (k < d) { d = k; best = c; } }
+    return best;
+  }
+  // × に重ねたときの説明。文字は textContent で入れる
+  private explain(): void {
+    const c = this.cross(), el = this.tip$;
+    if (!c) { if (!el.hidden) { el.hidden = true; this.told = ""; } return; }
+    const lines = [c.title, ...c.say()], text = lines.join("\n");
+    if (text !== this.told) { this.told = text; el.replaceChildren(...lines.map((s, i) => { const p = document.createElement(i ? "p" : "b"); p.textContent = s; return p; })); }
+    el.hidden = false;
+    const w = el.offsetWidth, h = el.offsetHeight, y = c.y - this.top;
+    el.style.left = `${Math.max(12, Math.min(c.x - w / 2, this.w - w - 12))}px`;
+    el.style.top = `${y + 34 + h < this.h - 8 ? y + 34 : Math.max(8, y - 18 - h)}px`; // 下に入らなければ、上に出す
   }
 
   private frame(t: number): void {
     requestAnimationFrame(t => this.frame(t)); // 先に予約する。1 コマの失敗で画面が止まらないように
     const dt = Math.min(0.05, (t - this.last) / 1000 || 0);
-    this.last = t; this.time += dt;
+    this.last = t; this.time += dt; // 一時停止の間も進める。止まるのは通信の情報だけで、粒と丸は動き続ける
     if (this.mode === "map") {
+      this.stretch(0); this.crosses = []; this.explain();
       this.g.clearRect(0, 0, this.w, this.h);
       this.world.draw(this.g, this.w, this.h, this.time, this.still.matches, this.hover ?? this.selected);
       return;
     }
     for (const [id, p] of this.moored) { const b = this.bodies.get(id); if (b) { b.x = p.x; b.y = p.y; } }
     this.moored.clear();
-    if (this.mode === "deck") this.deckLayout(dt); else { this.quiet.clear(); this.layout(dt); }
+    if (this.mode === "deck") this.deckLayout(dt); else { this.stretch(0); this.quiet.clear(); this.hosts.clear(); this.layout(dt); }
     this.sail();
-    this.draw(dt);
+    this.g.save(); this.g.translate(0, -this.top);
+    this.crosses = [];
+    this.draw(clock.paused ? 0 : dt); // 線の太さは、止めた時のまま
+    this.g.restore();
+    this.fade();
+    this.explain();
+  }
+
+  // 図の全体が画面より高いとき、はみ出す分だけスクロールできるようにする。描く面は画面の大きさのまま、中身だけをずらす
+  private stretch(more: number): void {
+    const px = `${Math.ceil(more)}px`;
+    if (this.rest.style.height !== px) { this.rest.style.height = px; this.box.tabIndex = more ? 0 : -1; }
+    this.top = more ? Math.min(this.box.scrollTop, more) : 0;
+  }
+  // 上の見出しと下の凡例に、スクロールした中身が重ならないように消す
+  private fade(): void {
+    const { g } = this, more = this.rest.offsetHeight, foot = this.w < 700 ? 58 : 38;
+    const wipe = (from: number, to: number, y: number, h: number) => {
+      const c = g.createLinearGradient(0, from, 0, to); c.addColorStop(0, "#000"); c.addColorStop(1, "transparent");
+      g.globalCompositeOperation = "destination-out"; g.fillStyle = c; g.fillRect(0, y, this.w, h); g.globalCompositeOperation = "source-over";
+    };
+    if (this.top > 0) wipe(46, 60, 0, 60);
+    if (more - this.top > 1) wipe(this.h - foot + 6, this.h - foot - 8, this.h - foot - 8, foot + 8);
   }
 
   // なくなった丸を片付ける。ゲストなら、出ていく様子を残す
@@ -182,47 +256,58 @@ export class View {
     g.globalAlpha = 1;
   }
 
-  // 一番上がインターネット、その下にブリッジごとの段。丸はそれぞれの段に置く
+  // 一番上がインターネット、その下にブリッジごとの枠。丸はそれぞれの枠に置く
   private deckLayout(dt: number): void {
-    const { nodes, edges, ports } = this.model, top = 62, bottom = this.h - 48, gap = 58;
-    const names = [...new Set([...ports.values()].flat().map(p => p.bridge || T("不明")))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-    const exits = new Map(this.model.exits().map(e => [e.bridge, e]));
-    const n = names.length, netH = (bottom - top) * (n > 1 ? 0.32 : 0.42), h = n ? (bottom - top - netH - gap * n) / n : 0;
-    this.decks = [{ id: "net", y: top, h: netH }, ...names.map((id, i) => {
-      const y = top + netH + gap + i * (h + gap);
-      // 出口は段の上の縁。下の段の出口は、上の段の丸と重ならないように右へ寄せる
-      const ips = exitText(exits.get(id)), g = this.g;
-      g.font = EXIT_IP; const wide = g.measureText(ips).width;
-      g.font = EXIT_NAME; const w = Math.max(wide, g.measureText(T`${id} の出口`).width) + 24;
-      const x = i === 0 ? this.w * 0.4 : this.w - 80 - 150 * (n - 1 - i);
-      return { id, y, h, exit: { x: Math.max(16 + w / 2, Math.min(x, this.w - 16 - w / 2)), y: y - gap / 2, w, ips } };
-    })];
-    const deck = new Map(this.decks.map(d => [d.id, d]));
-    const spots = new Map<string, Point>(), rows = new Map<string, string[]>();
-    const put = (d: string, id: string) => { const l = rows.get(d); if (l) l.push(id); else rows.set(d, [id]); };
-    const guests: GNode[] = [];
+    const { nodes, edges, ports } = this.model, { model, g } = this;
+    const home = new Map<string, string>(); // LAN の相手は、最後に通信したブリッジの枠に置く。ホストがルーティングしていれば、その先の枠
+    const all = new Set([...ports.values()].flat().map(p => p.bridge || T("不明")));
+    for (const nd of nodes.values()) {
+      if (nd.kind === "guest" || nd.kind === "wan" || nd.kind === "rest") continue;
+      let br = "", at = -Infinity;
+      for (const e of edges.values()) if (e.a === nd.id || e.b === nd.id) for (const [b, t] of e.bridges) if (t > at) { br = b; at = t; }
+      if (br) { br = nd.kind === "lan" ? model.hostOn(nd.ip) ?? model.beyond(br, nd.ip) : br; home.set(nd.id, br); all.add(br); }
+    }
+    for (const b of [...all]) all.add(model.beyond(b, "")); // 出口になる枠は、ゲストがいなくても出す
+    const exits = new Map(model.exits().map(e => [e.bridge, e])), some = [...all][0] ?? "net";
+    const quiet = model.silent().filter(q => q.gateway).map(q => ({ ip: q.ip, bridge: ports.get(`g${q.vmid}`)?.find(p => p.nic === q.nic)?.bridge }));
+    const nets: Net[] = [...all].map(id => {
+      const e = exits.get(id), gw = model.beyond(id, "") !== id || !!e?.ip && e.ip === e.gateway;
+      const lost = quiet.find(q => q.bridge === id); // ホストに IP がなく、ゲートウェイが応答しない網。札だけを出し、ルーターにはつながない
+      return { id, nic: model.outlet(id), leg: e?.ip || model.routed(id) ? { ip: e?.ip || model.hostIp(id) || (gw ? e?.gateway : "") || "", gw } : lost && !model.outlet(id) ? { ip: lost.ip, gw: true, dead: true } : undefined };
+    });
+    // ホスト自身の IP が相手なら、丸は置かず、線をホストの札（GW・IP）で終わらせる。札が出るのは、足が 2 つ以上あるとき
+    const legs = new Set(nets.filter(n => n.leg && !n.leg.dead).map(n => n.id)), many = nets.filter(n => n.leg).length > 1;
+    this.hosts.clear();
+    for (const nd of nodes.values()) { const on = nd.kind === "lan" ? model.hostOn(nd.ip) : undefined; if (on && many && legs.has(on)) this.hosts.set(nd.id, on); }
+    const rows = new Map<string, string[]>(), guests: GNode[] = [];
     for (const nd of nodes.values()) {
       if (nd.kind === "guest") { guests.push(nd); continue; }
-      if (nd.kind === "wan" || nd.kind === "rest") { put("net", nd.id); continue; }
-      let br = "", at = -Infinity; // LAN の相手は、最後に通信したブリッジの段に置く
-      for (const e of edges.values()) if (e.a === nd.id || e.b === nd.id) for (const [b, t] of e.bridges) if (t > at) { br = b; at = t; }
-      put(deck.has(br) ? br : names[0] ?? "net", nd.id);
+      if (this.hosts.has(nd.id)) continue;
+      const d = nd.kind === "wan" || nd.kind === "rest" ? "net" : home.get(nd.id) ?? some, l = rows.get(d);
+      if (l) l.push(nd.id); else rows.set(d, [nd.id]);
     }
     guests.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
-    guests.forEach((g, i) => {
-      const on = [...new Set((ports.get(g.id) ?? []).map(p => p.bridge || T("不明")))].map(b => deck.get(b)!);
-      const y = on.reduce((t, d) => t + d.y + d.h * 0.33, 0) / (on.length || 1);
-      spots.set(g.id, { x: 190 + (this.w - 330) * (i + 0.5) / guests.length, y: on.length ? y : this.h / 2 });
-    });
-    for (const [id, ids] of rows) {
-      const d = deck.get(id)!, net = id === "net", left = net ? 60 : 190, right = this.w - 60;
-      const per = Math.max(1, Math.floor((right - left) / 150)), count = Math.ceil(ids.length / per);
-      ids.sort().forEach((nid, i) => {
-        const row = Math.floor(i / per), len = Math.min(per, ids.length - row * per);
-        const y = net ? d.y + d.h * (row + 0.62) / (count + 0.25) : d.y + d.h - 48 - (count - 1 - row) * 44;
-        spots.set(nid, { x: left + (right - left) * (i % per + 0.5) / len, y });
-      });
+    const who = guests.map(x => ({ id: x.id, on: seat(this.bridgesOf(x.id), this.place) }));
+    // 相手の数は、減ってもしばらく覚えておく。増減のたびに、枠の高さが変わらないように
+    const now = clock.now();
+    for (const id of all) { const n = rows.get(id)?.length ?? 0, had = this.hold.get(id); if (!had || n >= had.n || now - had.at > 60000) this.hold.set(id, { n, at: now }); }
+    const hold = new Map([...all].map(id => [id, this.hold.get(id)!.n]));
+    const key = JSON.stringify([this.w, this.h, nets, who, [...hold], [...rows].filter(([d]) => d !== "net").map(([d, l]) => [d, [...l].sort()])]); // 変わったときだけ計算する
+    if (!this.plan || this.planKey !== key) { this.plan = arrange(this.w, this.h, nets, who, rows, hold); this.planKey = key; }
+    const plan = this.plan, spots = new Map(plan.spots);
+    this.decks = plan.decks; this.router = plan.router; this.stretch(Math.max(0, plan.height - this.h));
+    for (const [id, on] of this.hosts) { const l = this.decks.find(d => d.id === on)?.leg; if (l) spots.set(id, { x: l.x, y: l.y }); }
+    this.signs.clear();
+    for (const d of this.decks) if (d.nic) {
+      const ips = exitText(exits.get(d.id)), up = model.uplinks(d.id), name = up.length ? up.join(T("、")) : T`${d.id} の出口`;
+      g.font = EXIT_IP; const wide = g.measureText(ips).width;
+      g.font = EXIT_NAME; this.signs.set(d.id, { x: d.nic.x, y: d.nic.y - (ips ? 18 : 10), w: Math.max(wide, g.measureText(name).width) + 24, name, ips });
     }
+    const net = this.decks[0], ids = (rows.get("net") ?? []).sort(), per = Math.max(1, Math.floor((this.w - 120) / 150)), count = Math.ceil(ids.length / per);
+    ids.forEach((id, i) => {
+      const row = Math.floor(i / per), len = Math.min(per, ids.length - row * per);
+      spots.set(id, { x: 60 + (this.w - 120) * (i % per + 0.5) / len, y: net.y + net.h * (row + 0.62) / (count + 0.25) });
+    });
     // 相手が多いときは、通信量の多いものだけに名前を付ける。ほかは選ぶか重ねると出る
     const outer = [...rows.get("net") ?? []].sort((a, b) => nodes.get(b)!.bps - nodes.get(a)!.bps);
     const loops = new Set([...this.model.loops.values()].flatMap(l => [l.x, l.y]));
@@ -230,20 +315,65 @@ export class View {
     this.sweep();
     const k = 1 - Math.exp(-dt * 4);
     for (const nd of nodes.values()) {
-      const s = spots.get(nd.id)!, lv = level(nd.bps);
+      const s = spots.get(nd.id) ?? { x: this.w / 2, y: this.h / 2 }, lv = level(nd.bps);
       let b = this.bodies.get(nd.id);
       if (!b) this.bodies.set(nd.id, b = { ...s, vx: 0, vy: 0, r: 4, phase: hash(nd.id + "~") * TAU, born: this.time });
-      const float = this.still.matches ? 0 : 3;
+      if (this.hosts.has(nd.id)) { b.x = s.x; b.y = s.y; b.r = 10; b.vx = b.vy = 0; continue; }
+      const float = this.still.matches ? 0 : 2;
       b.x += (s.x + Math.cos(this.time * 0.6 + b.phase) * float - b.x) * k;
       b.y += (s.y + Math.sin(this.time * 0.5 + b.phase) * float - b.y) * k;
-      b.r += ((nd.kind === "guest" ? 22 + 14 * this.weight(nd) : 6 + 9 * lv) - b.r) * Math.min(1, dt * 3);
+      b.r += ((nd.kind === "guest" ? 16 + 9 * this.weight(nd) : 5 + 7 * lv) - b.r) * Math.min(1, dt * 3);
       b.vx = b.vy = 0;
     }
+    const feet = new Set<string>();
+    for (const g of who) for (const br of g.on.slice(1)) {
+      const id = footId(g.id, br), p = spots.get(id); let b = this.feet.get(id);
+      if (!p) continue;
+      feet.add(id);
+      if (!b) this.feet.set(id, b = { ...p, vx: 0, vy: 0, r: 7, phase: hash(id) * TAU, born: this.time });
+      b.x += (p.x - b.x) * k; b.y += (p.y - b.y) * k;
+    }
+    for (const id of this.feet.keys()) if (!feet.has(id)) this.feet.delete(id);
+    this.pins.clear(); for (const g of who) this.pin(g.id);
+  }
+
+  // ゲストがつながるブリッジ。NIC の番号の順
+  private bridgesOf(id: string): string[] {
+    return [...new Set([...this.model.ports.get(id) ?? []].sort((a, b) => a.nic.localeCompare(b.nic, "en", { numeric: true })).map(p => p.bridge || T("不明")))];
+  }
+  place = 0; // 本体を、何番目の NIC の側に置くか（0 から）
+  places(): number { return Math.max(1, ...[...this.model.ports.keys()].map(id => this.bridgesOf(id).length)); }
+
+  // 線の出どころ。ブリッジの図では、そのブリッジにある足か、本体に付けた NIC の丸。ほかは本体
+  private end(id: string, bridge?: string, nic?: string): Body | undefined {
+    if (this.mode !== "deck" || !bridge) return this.bodies.get(id);
+    const l = this.buds(id).filter(b => b.bridge === bridge);
+    return this.feet.get(footId(id, bridge)) ?? l.find(b => b.nic === nic) ?? l[0] ?? this.bodies.get(id);
+  }
+  // その線が、いま通っているブリッジ。両側のゲストがどちらもつながるブリッジが 2 つあれば、別々の線にする
+  private lanes(e: Edge): { br?: string; ab: number; ba: number }[] {
+    if (this.mode !== "deck") return [{ ab: e.ab, ba: e.ba }];
+    const on = (id: string) => this.model.nodes.get(id)?.kind === "guest" ? (this.model.ports.get(id) ?? []).map(p => p.bridge ?? "") : undefined, a = on(e.a), b = on(e.b);
+    const both = a && b ? [...e.bridges.keys()].filter(x => a.includes(x) && b.includes(x)) : [];
+    if (both.length) return both.sort().map(br => ({ br, ab: e.over.get(br)?.ab ?? 0, ba: e.over.get(br)?.ba ?? 0 }));
+    return [{ br: this.latest(e), ab: e.ab, ba: e.ba }];
+  }
+  private latest(e: Edge, on?: string[]): string {
+    let br = "", at = -Infinity;
+    for (const [b, t] of e.bridges) if (t > at && (!on || on.includes(b))) { br = b; at = t; }
+    return br;
+  }
+  // 線の端。ゲストなら、その線が通るブリッジにあるほう。経路の先が別のブリッジなら、自分の側のブリッジ
+  private tip(e: Edge, id: string, br?: string): Body | undefined {
+    if (this.model.nodes.get(id)?.kind !== "guest") return this.bodies.get(id);
+    const on = (this.model.ports.get(id) ?? []).map(p => p.bridge ?? "");
+    const at = br && on.includes(br) ? br : this.latest(e, on);
+    return this.end(id, at, this.model.nicOf(e, id, at));
   }
 
   // ゲストの丸の大きさ（0〜1）。CPU の使用率で決め、分からなければ通信量で決める
   private weight(n: GNode): number {
-    const l = this.model.load(n.id, performance.now());
+    const l = this.model.load(n.id, clock.now());
     return l ? grow(l.part) : Math.min(1, level(n.bps));
   }
 
@@ -252,46 +382,142 @@ export class View {
     g.textBaseline = "middle"; g.textAlign = "left";
     for (const d of this.decks) {
       const net = d.id === "net", c = net ? COLOR.wan : COLOR.lan;
-      g.beginPath(); g.roundRect(16, d.y, this.w - 32, d.h, 14);
+      g.beginPath(); g.roundRect(d.x, d.y, d.w, d.h, 12);
       g.globalAlpha = 0.06; g.fillStyle = c; g.fill();
-      g.globalAlpha = 0.4; g.strokeStyle = c; g.lineWidth = 1; g.stroke();
-      g.globalAlpha = 1; g.font = "600 15px system-ui, sans-serif"; g.fillText(net ? T("インターネット") : d.id, 34, d.y + 22);
+      g.globalAlpha = 0.4; g.strokeStyle = c; g.lineWidth = 1; g.stroke(); g.globalAlpha = 1;
+      if (net) { g.fillStyle = c; g.font = "600 15px system-ui, sans-serif"; g.fillText(T("インターネット"), 34, d.y + 22); }
     }
-    // 複数のブリッジにつながるゲストから、それぞれの段へ
-    g.setLineDash([2, 5]); g.strokeStyle = COLOR.lan; g.lineWidth = 1.4; g.globalAlpha = 0.7;
-    for (const [id, ports] of this.model.ports) {
-      const b = this.bodies.get(id), on = new Set(ports.map(p => p.bridge || T("不明")));
-      if (!b || on.size < 2) continue;
-      for (const d of this.decks) if (on.has(d.id)) {
-        const y = b.y < d.y ? d.y : b.y > d.y + d.h ? d.y + d.h : b.y;
-        g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x, y); g.stroke();
-        g.beginPath(); g.arc(b.x, y, 3, 0, TAU); g.fillStyle = COLOR.lan; g.fill();
+    const r = this.router;
+    if (r) this.drawRouter(r);
+    this.tethers();
+  }
+
+  private drawRouter(r: NonNullable<Plan["router"]>): void {
+    const { g } = this;
+    g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 10); g.fillStyle = "#14122b"; g.fill(); g.strokeStyle = ROUTER; g.lineWidth = 1.2; g.stroke();
+    for (const d of this.decks) if (d.leg && !d.leg.dead) { // ホストの足から、ルーターへ
+      g.globalAlpha = 0.6; g.beginPath(); g.moveTo(d.leg.x, d.leg.y); g.lineTo(d.leg.x < r.x ? r.x : r.x + r.w, d.leg.y); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+
+  // 本体にくっつける、NIC の小さな丸。NIC の数だけ、番号の順に左から、本体の上側に並べる
+  private pins = new Map<string, Bud[]>();
+  private buds(who: string): Bud[] { return this.pins.get(who) ?? []; }
+  private pin(who: string): void {
+    const b = this.bodies.get(who), l = [...this.model.ports.get(who) ?? []].sort((a, b) => a.nic.localeCompare(b.nic, "en", { numeric: true }));
+    if (!b) return;
+    const from = l.length > 3 ? -200 : -152, step = l.length > 1 ? (-180 - 2 * from) / (l.length - 1) : 0;
+    this.pins.set(who, l.map((p, i) => {
+      const t = (l.length > 1 ? from + step * i : b.x < this.w / 2 ? -40 : -140) * Math.PI / 180, ux = Math.cos(t), uy = Math.sin(t); // 1 枚なら、真ん中のルーターの側に付ける
+      return { ...b, nic: p.nic, bridge: p.bridge || T("不明"), x: b.x + ux * (b.r + BUD), y: b.y + uy * (b.r + BUD), r: BUD, ux, uy };
+    }));
+  }
+  private drawBuds(who: string, lit: boolean): void {
+    const { g } = this, l = this.buds(who);
+    g.globalAlpha = lit ? 1 : 0.25;
+    for (const n of l) {
+      g.beginPath(); g.arc(n.x, n.y, BUD, 0, TAU); g.fillStyle = "#0c2430"; g.fill(); g.strokeStyle = COLOR.guest; g.lineWidth = 1.6; g.stroke();
+      g.beginPath(); g.arc(n.x, n.y, 1.7, 0, TAU); g.fillStyle = COLOR.guest; g.fill();
+      if (l.length < 2 || l.length > 5) continue; // 1 枚なら名前は要らない。多いときは、重ねると出る一覧に任せる
+      const top = Math.abs(n.ux) < 0.35;
+      g.textAlign = top ? "center" : n.ux < 0 ? "right" : "left"; g.textBaseline = "middle"; g.lineJoin = "round"; g.font = "600 11px system-ui, sans-serif"; g.lineWidth = 4; g.strokeStyle = "#070b14";
+      const x = top ? n.x : n.x + Math.sign(n.ux) * (BUD + 4), y = top ? n.y - BUD - 8 : n.y;
+      g.strokeText(n.nic, x, y); g.fillStyle = "#c9f3e8"; g.fillText(n.nic, x, y);
+    }
+    g.globalAlpha = 1;
+  }
+  // 選ぶか重ねたゲストだけ、くっつけた丸と足を点線で結ぶ。同じ NIC という印で、通信の道ではないので、ルーターの手前に描く
+  private tethers(): void {
+    const { g } = this, focus = this.hover ?? this.selected;
+    g.setLineDash([2, 6]); g.lineDashOffset = this.still.matches ? 0 : -this.time * 8; g.strokeStyle = COLOR.guest; g.lineWidth = 1.6; g.globalAlpha = 0.7;
+    for (const [id, f] of this.feet) {
+      if (focus && id.startsWith(`${focus}@`)) for (const b of this.buds(focus)) if (footId(focus, b.bridge) === id) { g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(f.x, f.y); g.stroke(); }
+    }
+    g.lineDashOffset = 0; g.setLineDash([]); g.globalAlpha = 1;
+  }
+
+  // 線の上に重ねる札と、名前の行
+  private drawTags(): void {
+    const { g } = this, r = this.router;
+    const put = (s: string, x: number, y: number, font: string, fill: string, align: CanvasTextAlign = "center", max?: number) => {
+      g.font = font; g.textAlign = align; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#0a1020"; g.strokeText(s, x, y, max); g.fillStyle = fill; g.fillText(s, x, y, max);
+    };
+    if (r) for (const [i, s] of [T("カーネル"), T("ルーター")].entries()) if (r.h > 60 || !i) put(s, r.x + r.w / 2, r.y + 16 + 15 * i, "600 12px system-ui, sans-serif", "#cfc8ff");
+    for (const p of this.signs.values()) {
+      const h = p.ips ? 40 : 24;
+      g.beginPath(); g.roundRect(p.x - p.w / 2, p.y - h / 2, p.w, h, 8);
+      g.fillStyle = "#0d1526"; g.fill(); g.strokeStyle = "#7f8da6"; g.lineWidth = 1.2; g.stroke();
+      g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#e8eefa"; g.font = EXIT_NAME; g.fillText(p.name, p.x, p.y + (p.ips ? -9 : 0.5));
+      g.font = EXIT_IP; g.fillStyle = "#ffc39a"; g.fillText(p.ips, p.x, p.y + 9);
+    }
+    const focus = this.hover ?? this.selected, lit = new Set([...this.hosts].filter(([id]) => id === focus).map(([, on]) => on));
+    for (const d of this.decks) {
+      if (d.id === "net") continue;
+      const kind = this.model.kindOf(d.id), open = this.open.has(d.id), x = d.x + (d.side > 0 && d.leg ? 28 : 14), name = "600 14px system-ui, sans-serif";
+      if (d.leg) { // GW は、この網のゲートウェイがホストであること。IP は、ホストが持つだけのもの
+        const { x: lx, y: ly, gw, ip, dead } = d.leg;
+        g.beginPath(); g.roundRect(lx - 17, ly - 10, 34, 20, 10); g.fillStyle = gw ? "#1b2a5c" : "#0d1526"; g.fill(); g.strokeStyle = dead ? LOST : COLOR.lan; g.lineWidth = lit.has(d.id) ? 2.4 : 1.2; g.stroke();
+        g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = dead ? "#ff9aa5" : "#dbe3ff"; g.font = "600 11px system-ui, sans-serif"; g.fillText(gw ? "GW" : "IP", lx, ly + 0.5);
+        put(ip, d.x + d.w - 12, d.y + 17, SMALL_IP, "#aebcf0", "right"); // IP は、名前の行の右端に書く
+      }
+      put(`${open ? "▾" : "▸"} ${d.id}`, x, d.y + 17, name, COLOR.lan, "left");
+      const at = x + g.measureText(`▸ ${d.id}`).width + 8, room = d.x + d.w - at - (d.leg ? 112 : 12);
+      if (!open && kind.length && room > 50) { // 閉じているときは、種類だけ
+        g.font = "11.5px system-ui, sans-serif"; const s = kind[0].replace(/ ?[（(].*/, "");
+        if (g.measureText(s).width <= room) put(s, at, d.y + 17.5, "11.5px system-ui, sans-serif", "#93a1ba", "left");
       }
     }
-    g.setLineDash([]); g.globalAlpha = 1;
   }
 
-  // 外との通信がある段の出口
-  private drawExits(): void {
-    const { g } = this, used = new Set<string>();
-    for (const e of this.model.edges.values()) if (this.exit(e)) for (const b of e.bridges.keys()) used.add(b);
-    g.textAlign = "center"; g.textBaseline = "middle";
-    for (const d of this.decks) if (d.exit && (used.has(d.id) || d.exit.ips)) {
-      const { w, ips } = d.exit, h = ips ? 42 : 26;
-      g.beginPath(); g.roundRect(d.exit.x - w / 2, d.exit.y - h / 2, w, h, 8);
-      g.fillStyle = "#0d1526"; g.fill(); g.strokeStyle = "#7f8da6"; g.lineWidth = 1.2; g.stroke();
-      g.fillStyle = "#e8eefa"; g.font = EXIT_NAME; g.fillText(T`${d.id} の出口`, d.exit.x, d.exit.y + (ips ? -9 : 0.5));
-      g.font = EXIT_IP; g.fillStyle = "#ffc39a"; g.fillText(ips, d.exit.x, d.exit.y + 10);
+  // 開いたブリッジの詳細。丸より上に描く
+  private drawDetails(): void {
+    const { g } = this;
+    g.font = "12px system-ui, sans-serif"; g.textAlign = "left"; g.textBaseline = "middle";
+    for (const d of this.decks) {
+      const kind = this.open.has(d.id) ? this.model.kindOf(d.id) : [], x = d.x + (d.side > 0 && d.leg ? 28 : 14);
+      if (!kind.length) continue;
+      const w = Math.max(...kind.map(s => g.measureText(s).width)) + 20;
+      g.beginPath(); g.roundRect(x - 4, d.y + 30, w, 17 * kind.length + 9, 7); g.fillStyle = "rgba(15,24,48,.95)"; g.fill(); g.strokeStyle = "#4a62a0"; g.lineWidth = 1; g.stroke();
+      g.fillStyle = "#d3dcf2"; kind.forEach((s, i) => g.fillText(s, x + 6, d.y + 43 + 17 * i));
     }
   }
 
-  private exit(e: Edge): Point | undefined {
-    if (this.mode !== "deck") return;
-    const kind = (id: string) => this.model.nodes.get(id)?.kind;
-    if (![kind(e.a), kind(e.b)].some(k => k === "wan" || k === "rest")) return;
-    let br = "", at = -Infinity;
-    for (const [b, t] of e.bridges) if (t > at) { br = b; at = t; }
-    return this.decks.find(d => d.id === br)?.exit;
+  private outside(bridge: string, e: Edge): string {
+    const n = [e.a, e.b].map(id => this.model.nodes.get(id)).find(n => n && n.kind !== "guest");
+    return this.model.beyond(bridge, n?.ip ?? "");
+  }
+  // ルーターの中の、その足の高さの点
+  private hub(d: Deck): Point | undefined {
+    const r = this.router;
+    return r && d.leg && !d.leg.dead ? { x: r.x + r.w / 2, y: d.leg.y } : undefined;
+  }
+  // ブリッジの図で、from から to までに通る所。同じ枠の中など、まっすぐ届くときは空
+  private stops(e: Edge, from: string, br = this.latest(e)): Point[] {
+    if (this.mode !== "deck") return [];
+    const { nodes, ports } = this.model, deck = (id?: string) => this.decks.find(d => d.id === id), kind = (id: string) => nodes.get(id)?.kind;
+    const cross = (a?: Deck, b?: Deck): Point[] | undefined => { const p = a && this.hub(a), q = b && this.hub(b); return p && q && a !== b ? [a!.leg!, p, q, b!.leg!] : undefined; };
+    if (kind(e.a) === "guest" && kind(e.b) === "guest") {
+      const on = (id: string) => (ports.get(id) ?? []).map(p => p.bridge ?? ""), a = on(from), b = on(from === e.a ? e.b : e.a);
+      if (a.some(x => b.includes(x))) return [];
+      return cross(a.map(deck).find(d => d?.leg), b.map(deck).find(d => d?.leg)) ?? [];
+    }
+    const peer = kind(e.a) === "guest" ? e.b : e.a, out = this.outside(br, e), sign = this.signs.get(out);
+    if (kind(peer) === "cast") return [];
+    const over = out !== br ? cross(deck(br), deck(out)) ?? [] : [], up = (kind(peer) === "wan" || kind(peer) === "rest") && sign ? sign : undefined;
+    // ルーターから外へ出るものは、枠の縁に沿って出口の札へ。枠の中を横切ると、ゲストの上を通る
+    if (this.hosts.has(peer)) over.pop(); // 線の終わりが、その札
+    const l = [...over, ...up && over.length ? [{ x: over[3].x, y: up.y }] : [], ...up ? [{ x: up.x, y: up.y }] : []];
+    return from === peer ? l.reverse() : l;
+  }
+  // from から出る側の道。行きと帰りが重ならないように、少しずらす
+  private track(e: Edge, from: string, br?: string, shift = from === e.a ? -3 : 3): Track | undefined {
+    const a = this.tip(e, from, br), b = this.tip(e, from === e.a ? e.b : e.a, br);
+    if (!a || !b) return;
+    const l = this.stops(e, from);
+    if (!l.length) return Track.curve(a, b, bend(a, b));
+    const lane = shift + (hash(e.id) - 0.5) * 7;
+    return Track.through([a, ...l.map(p => ({ x: p.x + lane, y: p.y + lane })), b]);
   }
 
   // ゲストは中央、相手は外側。通信量の多い相手ほど大きく、中央に寄る
@@ -356,27 +582,50 @@ export class View {
 
   private draw(dt: number): void {
     const { g } = this, focus = this.hover ?? this.selected;
-    g.clearRect(0, 0, this.w, this.h);
+    g.clearRect(0, this.top, this.w, this.h);
     if (this.mode === "deck") this.drawDecks(); else this.rings();
-    for (const id of this.shown.keys()) if (!this.model.edges.has(id)) this.shown.delete(id);
+    for (const id of this.shown.keys()) if (!this.model.edges.has(id.split("@")[0])) this.shown.delete(id);
     g.globalCompositeOperation = "lighter";
     const rel = focus ? this.model.related(focus) : null;
     for (const e of this.model.edges.values()) this.edge(e, dt, !rel || rel.edges.has(e.id));
     this.ripples(focus);
     g.globalCompositeOperation = "source-over";
+    if (!this.model.zeros.size) this.tagAt.clear();
     for (const z of this.model.zeros.values()) this.zero(z, !rel || rel.nodes.has(z.from) && rel.nodes.has(z.to));
     g.globalCompositeOperation = "source-over";
-    if (this.mode === "deck") this.drawExits();
-    const now = performance.now();
+    if (this.mode === "deck") this.drawTags();
+    const now = clock.now();
     for (const p of this.model.paths.values()) {
-      if (this.model.lost(p) && now - p.seen < 9000) this.lost(p, !rel || rel.nodes.has(p.a) && rel.nodes.has(p.b));
+      if (this.model.lost(p) && now - p.seen < 9000) this.lost(p, !rel || rel.nodes.has(p.a) && rel.nodes.has(p.b), `${this.named(p.a)} → ${this.named(p.b)}  ${p.name}`,
+        () => [T`${this.named(p.via)} に入ったあと、出ていくのが見えません。FW や経路の設定で止まっている可能性があります`]);
     }
-    for (const s of this.model.stops.values()) if (now - s.at < 2300) this.lost(s, !rel || rel.nodes.has(s.from) && rel.nodes.has(s.via)); // ゲストの手前で止めた接続
+    for (const e of this.model.edges.values()) { // ゲストの間で止まり、相手に届いていない接続
+      const from = this.model.stuck(e, now) ?? [];
+      for (const f of from) {
+        const l = this.stops(e, f), a = this.tip(e, f), b = this.tip(e, f === e.a ? e.b : e.a), stop = this.stop(e.asks?.get(f), now), lit = !rel || rel.edges.has(e.id);
+        const side = Math.sign((l[1]?.x ?? 0) - (l[0]?.x ?? 0)), part = (p: Point, q: Point, t: number) => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+        let way: Track | undefined, half = from.length > 1 ? 0.4 : 0.5;
+        if (a && b && l.length > 1) { // ルーターを通るはずのもの。送る側の FW なら GW の手前、受ける側の FW なら相手の手前、ほかはルーターの中で止める
+          way = Track.through(stop?.at === "out" ? [a, part(a, l[0], 0.62)] : stop?.at === "in" ? [a, ...l, part(l[l.length - 1], b, 0.38)] : [a, l[0], { x: l[1].x - side * (from.length > 1 ? 13 : 0), y: l[1].y }]);
+        } else if (stop?.at) half = { out: 0.25, host: half, in: 0.72 }[stop.at];
+        const to = f === e.a ? e.b : e.a, ask = e.asks?.get(f), a1 = this.named(f), b1 = this.named(to);
+        this.lost({ id: e.id + f, from: f, via: to }, lit, `${a1} → ${b1}${ask ? `  ${ask.proto.toUpperCase()}/${ask.port}` : ""}`, () => [whyStopped(a1, b1, stop)], half, way, a && b ? [a, b] : undefined);
+        const at = way?.at(1) ?? (a && b ? along(a, b, half) : undefined);
+        if (at && stop?.at && lit) this.notes.push({ x: at[0], y: at[1] + 17, s: stop.at === "host" ? T("ホストの FW") : T`${this.model.nodes.get(stop.at === "out" ? f : f === e.a ? e.b : e.a)?.label ?? ""} の FW` });
+      }
+    }
+    this.deaf(rel);
+    for (const s of this.model.stops.values()) if (now - s.at < 2300) this.lost(s, !rel || rel.nodes.has(s.from) && rel.nodes.has(s.via), `${this.named(s.from)} → ${this.named(s.via)}`, () => [T`Bridgedeck のブロックが、${this.named(s.via)} への接続を止めました`]); // ゲストの手前で止めた接続
     this.apex.clear();
     for (const l of this.model.loops.values()) this.loop(l, !rel || rel.nodes.has(l.a) && rel.nodes.has(l.b));
     const routers = new Set([...this.model.paths.values()].map(p => p.via));
-    for (const n of this.model.nodes.values()) this.node(n, !rel || rel.nodes.has(n.id), routers.has(n.id));
+    for (const n of this.model.nodes.values()) if (!this.hosts.has(n.id)) this.node(n, !rel || rel.nodes.has(n.id), routers.has(n.id));
+    if (this.mode === "deck") for (const n of this.model.nodes.values()) if (n.kind === "guest") this.drawBuds(n.id, !rel || rel.nodes.has(n.id));
+    if (this.mode === "deck") for (const [id, f] of this.feet) this.foot(id, f, !rel || rel.nodes.has(id.split("@")[0]));
+    if (this.mode === "deck") this.drawDetails();
+    this.noteTags();
     this.zeroTags();
+    this.watched(now);
     this.harbor();
     for (const t of this.apex.values()) {
       g.font = "600 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round";
@@ -387,23 +636,48 @@ export class View {
     if (at) this.portLabels(at, this.model.ports.get(focus!) ?? [], this.model.load(focus!, now), this.model.wait(focus!, now), this.model.suspect(focus!, now));
   }
 
-  // 一斉送信が、同じブリッジのゲストへ広がる様子。届くはずの範囲で、量は表さない
+  private named(id: string): string { return this.model.nodes.get(id)?.label ?? id.slice(1); }
+  private notes: { x: number; y: number; s: string }[] = []; // × に添える文字
+  private noteTags(): void {
+    const { g } = this, done: { x: number; y: number; s: string }[] = [];
+    g.font = "600 11.5px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round";
+    for (const { x, y, s } of this.notes) {
+      if (done.some(d => d.s === s && Math.hypot(d.x - x, d.y - y) < 60)) continue; // 近くに同じ文字を重ねない
+      done.push({ x, y, s }); g.lineWidth = 4; g.strokeStyle = "#070b14"; g.strokeText(s, x, y); g.fillStyle = "#ff9aa5"; g.fillText(s, x, y);
+    }
+    this.notes = [];
+  }
+  // ゲートウェイが ARP に答えないゲスト。通信は 1 つも出ないので、線の代わりに、ゲートウェイの手前で止まる赤い線を描く
+  private deaf(rel: { nodes: Set<string> } | null): void {
+    for (const q of this.model.silent()) {
+      const id = `g${q.vmid}`, a = this.end(id, this.model.ports.get(id)?.find(p => p.nic === q.nic)?.bridge, q.nic), lit = !rel || rel.nodes.has(id);
+      if (!q.gateway || !a) continue;
+      const deck = this.mode === "deck" ? this.decks.find(d => d.id === this.model.ports.get(id)?.find(p => p.nic === q.nic)?.bridge) : undefined;
+      const to = deck?.leg && (deck.leg.gw || deck.leg.ip === q.ip) ? deck.leg : deck && this.signs.get(deck.id) || (deck ? { x: deck.x + deck.w - 20, y: deck.y + deck.h / 2 } : { x: a.x, y: a.y - a.r - 62 });
+      const d = Math.hypot(to.x - a.x, to.y - a.y) || 1, end = Math.max(a.r + 14, d - (deck?.leg ? 30 : 36)) / d;
+      const way = new Track([a, { x: a.x + (to.x - a.x) * end, y: a.y + (to.y - a.y) * end }]), [x, y] = way.at(1);
+      this.lost({ id: `${id}${q.nic}deaf`, from: id, via: id }, lit, T`${this.named(id)} のゲートウェイ ${q.ip} が応答しません`, () => [
+        T`${this.named(id)}（${q.nic}）が ARP で聞いていますが、返事がありません。このままでは、外に何も送れません`,
+        T("考えられる原因:"), ...[T("ゲートウェイの機器が止まっているか、ホストにその IP がない"), T("ゲストに設定したゲートウェイの IP が間違っている"), T("ゲストのつなぎ先のブリッジか VLAN が違う")].map(s => `– ${s}`)], 1, way);
+      if (lit) this.notes.push({ x: Math.max(80, Math.min(x + (deck ? Math.sign(a.x - to.x) * 62 : 0), this.w - 80)), y: y + (deck ? 18 : -16), s: T`GW ${q.ip} が応答しません` });
+    }
+  }
+
+  // 一斉送信が、同じブリッジのゲストへ広がる様子。一時停止の間は、くり返す。届くはずの範囲で、量は表さない
   private ripples(focus: string | null): void {
-    const { g } = this, now = performance.now(), cast = this.bodies.get("cast");
+    const { g } = this, now = clock.now();
     for (const c of this.model.casts.values()) {
-      const t = (now - c.at) / 1700, sender = this.bodies.get(c.from);
+      const age = now - c.at, t = age > 1700 ? 2 : (age + clock.behind()) % 1700 / 1700, sender = this.end(c.from, c.bridge);
       if (t > 1 || !sender) continue;
-      // ブリッジの図で、一斉送信の丸が別の段にあるときは、送ったゲストから広げる
-      const deck = this.mode === "deck" ? this.decks.find(d => d.id === c.bridge) : undefined;
-      const o = cast && (!deck || cast.y >= deck.y && cast.y <= deck.y + deck.h) ? cast : sender;
-      const a = focus && focus !== "cast" && focus !== c.from ? 0.15 : 1;
+      const id = castId(c.bridge), o = this.bodies.get(id) ?? sender;
+      const a = focus && focus !== id && focus !== c.from ? 0.15 : 1;
       g.strokeStyle = g.fillStyle = "#b9c6dd"; g.lineCap = "round";
       if (!this.still.matches) { // 送り出す波紋
         g.globalAlpha = a * 0.5 * (1 - t); g.lineWidth = 1.4;
         for (const lag of [0, 0.18]) if (t > lag) { g.beginPath(); g.arc(o.x, o.y, o.r + 60 * (t - lag), 0, TAU); g.stroke(); }
       }
       for (const id of this.model.reach(c.from, c.bridge)) {
-        const b = this.bodies.get(id);
+        const b = this.end(id, c.bridge);
         if (!b) continue;
         g.globalAlpha = a * 0.32 * (1 - t); g.lineWidth = 1; g.setLineDash([2, 6]);
         g.beginPath(); g.moveTo(o.x, o.y); g.lineTo(b.x, b.y); g.stroke(); g.setLineDash([]);
@@ -430,24 +704,26 @@ export class View {
 
   private edge(e: Edge, dt: number, lit: boolean): void {
     const a = this.bodies.get(e.a), b = this.bodies.get(e.b);
-    if (!a || !b) return;
-    const s = this.shown.get(e.id) ?? [0, 0], ease = (now: number, to: number) => now + (to - now) * Math.min(1, dt * (to > now ? 4 : 0.9)); // 消えるときはゆっくり
-    s[0] = ease(s[0], level(e.ab)); s[1] = ease(s[1], level(e.ba));
-    this.shown.set(e.id, s);
-    const { g } = this, len = Math.hypot(b.x - a.x, b.y - a.y), via = this.exit(e);
-    // 行きと帰りを、少しふくらませた 2 本に分ける
+    if (!a || !b || this.model.stuck(e, clock.now())?.length !== 0) return; // 届いたと分かるまで、つないで描かない
+    for (const lane of this.lanes(e)) this.lane(e, lane, dt, lit);
+  }
+  private lane(e: Edge, { br, ab, ba }: { br?: string; ab: number; ba: number }, dt: number, lit: boolean): void {
+    const key = br ? `${e.id}@${br}` : e.id, s = this.shown.get(key) ?? (clock.paused ? [level(ab), level(ba)] : [0, 0]), ease = (now: number, to: number) => now + (to - now) * Math.min(1, dt * (to > now ? 4 : 0.9)); // 消えるときはゆっくり
+    s[0] = ease(s[0], level(ab)); s[1] = ease(s[1], level(ba));
+    this.shown.set(key, s);
+    const { g } = this;
+    // 行きと帰りを、少し離した 2 本に分ける
     for (const [lv, rev] of [[s[0], false], [s[1], true]] as [number, boolean][]) {
-      const from = rev ? b : a, to = rev ? a : b, [mx, my] = bend(from, to, via && { x: via.x + (rev ? 4 : -4), y: via.y });
-      const color = COLOR[this.model.nodes.get(rev ? e.b : e.a)!.kind];
-      g.strokeStyle = color; g.lineCap = "round";
+      const way = this.track(e, rev ? e.b : e.a, br)!, color = COLOR[this.model.nodes.get(rev ? e.b : e.a)!.kind];
+      g.strokeStyle = color; g.lineCap = "round"; g.lineJoin = "round";
       g.globalAlpha = (lit ? 1 : 0.18) * (0.2 + 0.3 * lv);
-      g.lineWidth = 0.8 + 10 * lv * lv;
-      g.beginPath(); g.moveTo(from.x, from.y); g.quadraticCurveTo(mx, my, to.x, to.y); g.stroke();
+      g.lineWidth = 0.8 + 10 * lv * lv * (this.mode === "deck" ? 0.7 : 1);
+      g.beginPath(); way.draw(g); g.stroke();
       if (lv < 0.03 || this.still.matches) continue;
-      const n = Math.ceil(1 + lv * len / 34), speed = 0.1 + 0.38 * lv, r = 1.3 + 2 * lv;
+      const n = Math.ceil(1 + lv * way.len / 34), speed = 0.1 + 0.38 * lv, r = 1.3 + 2 * lv;
       g.fillStyle = color; g.globalAlpha = lit ? 0.95 : 0.15;
       for (let i = 0; i < n; i++) {
-        const [x, y] = along(from, to, (this.time * speed + i / n + hash(e.id)) % 1, [mx, my]);
+        const [x, y] = way.at((this.time * speed + i / n + hash(e.id)) % 1);
         g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
       }
     }
@@ -457,17 +733,33 @@ export class View {
   // ZeroWindow。送った側から相手へ、いつもの線の上に別の色で重ねる
   private zero(z: Zero, lit: boolean): void {
     const e = this.model.edges.get(z.from < z.to ? `${z.from}|${z.to}` : `${z.to}|${z.from}`), a = this.bodies.get(z.from), b = this.bodies.get(z.to);
-    const age = performance.now() - z.at;
+    const age = clock.now() - z.at;
     if (!e || !a || !b || age > ZERO_TTL) return;
-    const { g } = this, via = this.exit(e), c = bend(a, b, via && { x: via.x + (z.from === e.b ? 4 : -4), y: via.y }), fade = Math.min(1, (ZERO_TTL - age) / 1500) * (lit ? 1 : 0.18);
+    const { g } = this, way = this.track(e, z.from)!, bent = this.stops(e, z.from).length > 0, fade = Math.min(1, (ZERO_TTL - age) / 1500) * (lit ? 1 : 0.18);
     g.strokeStyle = g.fillStyle = ZERO; g.lineCap = "butt"; g.lineWidth = 2.6; g.globalAlpha = 0.85 * fade;
     g.setLineDash([10, 6]); g.lineDashOffset = this.still.matches ? 0 : -this.time * 26;
-    g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(c[0], c[1], b.x, b.y); g.stroke(); g.setLineDash([]); g.lineDashOffset = 0;
+    g.beginPath(); way.draw(g); g.stroke(); g.setLineDash([]); g.lineDashOffset = 0;
     g.globalAlpha = 1;
-    // 札は、出口の箱を避けて送った側に寄せる。丸の間に入らないときは、丸の上に出す
-    let [x, y] = along(a, b, via ? 0.2 : 0.5, c);
+    // 札は、出口の札を避けて送った側に寄せる。丸の間に入らないときは、丸の上に出す
+    const id = `${z.from}|${z.to}`, t = clearest(way.at.bind(way), 100, 24, this.solid(), bent ? 0.2 : 0.5, this.tagAt.get(id));
+    this.tagAt.set(id, t);
+    let [x, y] = way.at(t);
     if (Math.hypot(b.x - a.x, b.y - a.y) - a.r - b.r < 100) y = Math.min(a.y - a.r, b.y - b.r) - 16;
     this.tags.push({ x, y, fade });
+  }
+  private tagAt = new Map<string, number>(); // 札を置いた、線の上の場所
+  // 丸とその下の名前、枠の見出し、先に置いた札がある所
+  private solid(): Box[] {
+    const l: Box[] = [], { nodes } = this.model, deck = this.mode === "deck";
+    for (const [id, b] of [...this.bodies, ...deck ? this.feet : []]) {
+      const guest = nodes.get(id)?.kind === "guest", pad = guest && deck ? BUD * 2 : 3;
+      l.push({ x: b.x - b.r - pad, y: b.y - b.r - pad, w: (b.r + pad) * 2, h: (b.r + pad) * 2 });
+      if (!this.quiet.has(id)) l.push({ x: b.x - 55, y: b.y + b.r + 3, w: 110, h: guest ? 50 : 34 });
+    }
+    if (deck) for (const n of this.pins.values()) for (const b of n) l.push({ x: b.x - 14, y: b.y - 9, w: 28, h: 18 });
+    if (deck) for (const d of this.decks) l.push({ x: d.x, y: d.y, w: Math.min(d.w, 210), h: 34 });
+    for (const t of this.tags) l.push({ x: t.x - 50, y: t.y - 12, w: 100, h: 24 });
+    return l;
   }
   private tags: { x: number; y: number; fade: number }[] = [];
   private zeroTags(): void {
@@ -482,20 +774,63 @@ export class View {
     this.tags = []; g.globalAlpha = 1;
   }
 
+  // AI が見ているゲスト、止まった場所、直った道
+  private watched(now: number): void {
+    const m = this.ai(now), { g } = this;
+    if (!m) return;
+    const tag = (s: string, x: number, y: number, c: string, a = 1) => {
+      g.globalAlpha = a; g.font = "600 13px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 5; g.strokeStyle = "#070b14";
+      g.strokeText(s, x, y); g.fillStyle = c; g.fillText(s, x, y); g.globalAlpha = 1;
+    };
+    for (const f of m.fixes) {
+      const ids = f.path.map(v => `g${v}`), from = this.model.owner(f.to.client), to = this.model.owner(f.to.dst);
+      if (!ids.length && from !== undefined) ids.push(`g${from}`);
+      const last = to !== undefined ? `g${to}` : [...this.model.nodes.values()].find(n => n.ip === f.to.dst)?.id;
+      if (last && !ids.includes(last)) ids.push(last);
+      const on = ids.flatMap(id => this.bodies.get(id) ?? []), age = now - f.at, a = Math.min(1, (FIX_FOR - age) / 1500);
+      if (!on.length || a <= 0) continue;
+      g.strokeStyle = g.fillStyle = COLOR.guest; g.lineCap = "round";
+      for (let i = 1; i < on.length; i++) {
+        const p = on[i - 1], q = on[i], [mx, my] = bend(p, q);
+        g.globalAlpha = 0.9 * a; g.lineWidth = 4; g.beginPath(); g.moveTo(p.x, p.y); g.quadraticCurveTo(mx, my, q.x, q.y); g.stroke();
+        if (!this.still.matches) for (let k = 0; k < 4; k++) { const [x, y] = along(p, q, (this.time * 0.7 + k / 4) % 1); g.globalAlpha = a; g.beginPath(); g.arc(x, y, 5, 0, TAU); g.fill(); }
+      }
+      for (const b of on) if (!m.stops.some(v => this.bodies.get(`g${v}`) === b)) { g.globalAlpha = a; g.lineWidth = 3; g.beginPath(); g.arc(b.x, b.y, b.r + 7, 0, TAU); g.stroke(); }
+      const b = on[on.length - 1];
+      tag(T`直りました :${f.to.port}`, b.x, b.y - b.r - 32, "#a8f5e2", a);
+    }
+    if (m.scan) { // 見ている間は、点線の輪が回る。まだ何も分かっていなければ、全部のゲスト
+      const ids = m.look.length ? m.look.map(v => `g${v}`) : [...this.model.nodes.values()].filter(n => n.kind === "guest").map(n => n.id);
+      g.strokeStyle = AI; g.lineWidth = 2; g.globalAlpha = 0.9; g.setLineDash([10, 8]); g.lineDashOffset = this.still.matches ? 0 : -this.time * 40;
+      for (const id of ids) { const b = this.bodies.get(id); if (b) { g.beginPath(); g.arc(b.x, b.y, b.r + 11, 0, TAU); g.stroke(); } }
+      g.setLineDash([]); g.lineDashOffset = 0;
+    }
+    for (const v of m.stops) {
+      const b = this.bodies.get(`g${v}`);
+      if (!b) continue;
+      g.strokeStyle = LOST; g.lineWidth = 2.4; g.globalAlpha = this.still.matches ? 0.9 : 0.55 + 0.4 * Math.sin(this.time * 4);
+      g.beginPath(); g.arc(b.x, b.y, b.r + 6, 0, TAU); g.stroke();
+      tag(T("ここで止まっています"), b.x, b.y - b.r - 32 - (m.fixes.length ? 18 : 0), "#ff9aa5");
+    }
+    g.globalAlpha = 1;
+  }
+
   // ルーターに入って出てこない通信。赤い粒が届いて、そこで消える
-  private lost(p: { id: string; from: string; via: string }, lit: boolean): void {
-    const from = this.bodies.get(p.from), to = this.bodies.get(p.via);
+  private lost(p: { id: string; from: string; via: string }, lit: boolean, title: string, say: () => string[], half?: number, way?: Track, ends?: [Body, Body]): void {
+    const from = ends?.[0] ?? this.bodies.get(p.from), to = ends?.[1] ?? this.bodies.get(p.via);
     if (!from || !to) return;
-    const { g } = this, [mx, my] = bend(from, to), len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
-    const end = 1 - (to.r + 9) / len; // ルーターの輪の手前
+    const { g } = this, len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    const end = half ?? 1 - (to.r + 9) / len; // ルーターの輪の手前。half なら、途中まで。way があれば、その終わりまで
+    const c = bend(from, to), at = (t: number) => way ? way.at(t) : along(from, to, end * t, c), [x, y] = at(1);
+    this.crosses.push({ x, y, title, say });
     g.strokeStyle = g.fillStyle = LOST; g.lineCap = "round";
     g.globalAlpha = lit ? 0.55 : 0.12; g.lineWidth = 1.6; g.setLineDash([3, 7]);
-    g.beginPath(); g.moveTo(from.x, from.y); g.quadraticCurveTo(mx, my, to.x, to.y); g.stroke(); g.setLineDash([]);
-    const [x, y] = along(from, to, end), t = (this.time * 0.45 + hash(p.id)) % 1;
+    g.beginPath(); (way ?? new Track(Array.from({ length: 11 }, (_, i) => { const [x, y] = at(i / 10); return { x, y }; }))).draw(g); g.stroke(); g.setLineDash([]);
+    const t = (this.time * 0.45 + hash(p.id)) % 1;
     g.globalAlpha = lit ? 1 : 0.15;
     if (!this.still.matches) {
       if (t < 0.7) {
-        const [px, py] = along(from, to, end * t / 0.7);
+        const [px, py] = at(t / 0.7);
         g.beginPath(); g.arc(px, py, 3.6, 0, TAU); g.fill();
       } else { // 砕けて消える
         const k = (t - 0.7) / 0.3;
@@ -528,7 +863,7 @@ export class View {
     g.strokeStyle = g.fillStyle = color; g.lineCap = "round"; g.globalAlpha = a * 0.6;
     g.lineWidth = 1.8; g.setLineDash(lost ? [3, 7] : [9, 7]);
     g.beginPath(); g.moveTo(x.x, x.y); g.quadraticCurveTo(px, py, y.x, y.y); g.stroke(); g.setLineDash([]);
-    if (!this.still.matches && performance.now() - l.seen < 9000) {
+    if (!this.still.matches && clock.now() - l.seen < 9000) {
       g.globalAlpha = a;
       const n = lost ? 2 : 5, run = (t: number, r: number) => { const [qx, qy] = at(t); g.beginPath(); g.arc(qx, qy, r, 0, TAU); g.fill(); };
       for (let i = 0; i < n; i++) {
@@ -540,6 +875,7 @@ export class View {
     g.globalAlpha = a;
     if (lost) {
       const [qx, qy] = at(0.46);
+      this.crosses.push({ x: qx, y: qy, title: `${this.named(l.a)} → ${this.named(l.b)}  ${l.name}`, say: () => [T("インターネットに出たあと、戻ってくるのが見えません。回線、ルーターの転送、FW のどこかで止まっている可能性があります")] });
       g.lineWidth = 2.4; g.beginPath(); g.moveTo(qx - 6, qy - 6); g.lineTo(qx + 6, qy + 6); g.moveTo(qx + 6, qy - 6); g.lineTo(qx - 6, qy + 6); g.stroke();
     }
     this.apex.set(l.id, {
@@ -554,24 +890,43 @@ export class View {
     if (!ports.length) return;
     const { g } = this, h = 24;
     g.font = "12.5px ui-monospace, 'SF Mono', Consolas, monospace"; g.textBaseline = "middle"; g.textAlign = "left";
-    const text = ports.slice(0, 6).map(p => `${p.nic} → ${p.bridge || T("不明")}${p.firewall ? T("（FW）") : ""}`);
+    const text = ports.slice(0, 6).flatMap(p => {
+      const ips = this.model.ipsOf(p.vmid, p.nic), v4 = ips.filter(ip => !ip.includes(":")), show = v4.length ? v4 : ips; // IPv6 は右の欄に出す
+      return [`${p.nic} → ${p.bridge || T("不明")}${p.firewall ? T("（FW）") : ""}`, `  ${show.slice(0, 3).join(", ") + (show.length > 3 ? " …" : "") || T("IP はまだ分かりません")}`,
+        ...this.model.silent().filter(q => q.vmid === p.vmid && q.nic === p.nic).slice(0, 3).map(q => T`  ARP に返事なし: ${q.ip}`)];
+    });
     if (why) text.unshift(why.kind === "disk" ? T`→ ほかの ${why.others} 台もディスクを待っています。ホストのディスクの混雑かもしれません`
       : why.kind === "full" ? T("→ ホスト全体の CPU が埋まっています") : T("→ ホストの CPU には空きがあります。コア数か上限の不足かもしれません"));
     if (wait && wait.max >= 1) text.unshift(T`待ち: CPU ${Math.round(wait.cpu)}%、ディスク ${Math.round(wait.io)}%、メモリ ${Math.round(wait.mem)}%`);
     if (load) text.unshift(T`CPU ${percent(load.part)}（${load.cpus} コア）`);
     const w = Math.max(...text.map(t => g.measureText(t).width)) + 20;
     const right = b.x + b.r + 16 + w < this.w;
-    const x = right ? b.x + b.r + 16 : b.x - b.r - 16 - w, y = b.y - text.length * h / 2;
+    const x = right ? b.x + b.r + 16 : b.x - b.r - 16 - w, y = Math.max(this.top + 66, Math.min(b.y - text.length * h / 2, this.top + this.h - 48 - text.length * h)); // 画面からはみ出さない
     g.fillStyle = "rgba(9,15,28,.92)"; g.strokeStyle = "#2f4a5e"; g.lineWidth = 1;
     g.beginPath(); g.rect(x, y, w, text.length * h); g.fill(); g.stroke();
     g.fillStyle = "#d6e2f5";
     text.forEach((t, i) => g.fillText(t, x + 10, y + h * (i + 0.5)));
   }
 
+  // 2 つ目からのブリッジにある NIC の足。番号と NIC、IP を添える
+  private foot(id: string, f: Body, lit: boolean): void {
+    const { g } = this, cut = id.indexOf("@"), who = id.slice(0, cut), br = id.slice(cut + 1), ports = (this.model.ports.get(who) ?? []).filter(p => (p.bridge || T("不明")) === br);
+    const ips = ports.flatMap(p => this.model.ipsOf(p.vmid, p.nic)).filter(ip => !ip.includes(":"));
+    g.globalAlpha = lit ? 1 : 0.25;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, TAU); g.fillStyle = "#0c2430"; g.fill(); g.strokeStyle = COLOR.guest; g.lineWidth = 2; g.stroke();
+    g.beginPath(); g.arc(f.x, f.y, 2.2, 0, TAU); g.fillStyle = COLOR.guest; g.fill();
+    g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#070b14";
+    const text = (s: string, y: number, font: string, fill: string) => { g.font = font; g.strokeText(s, f.x, y); g.fillStyle = fill; g.fillText(s, f.x, y); };
+    const name = ports.map(p => p.nic).join(", ");
+    text(`${this.model.nodes.get(who)?.label ?? ""} ${name}`, f.y + f.r + 11, "600 11.5px system-ui, sans-serif", "#c9f3e8");
+    if (ips.length) text(ips[0] + (ips.length > 1 ? " …" : ""), f.y + f.r + 24, "10.5px ui-monospace, 'SF Mono', Consolas, monospace", "#93a2ba");
+    g.globalAlpha = 1;
+  }
+
   private node(n: GNode, lit: boolean, router: boolean): void {
     const b = this.bodies.get(n.id);
     if (!b) return;
-    const { g } = this, guest = n.kind === "guest", c = guest ? heat(this.model.wait(n.id, performance.now())?.max ?? 0) : COLOR[n.kind];
+    const { g } = this, guest = n.kind === "guest", c = guest ? heat(this.model.wait(n.id, clock.now())?.max ?? 0) : COLOR[n.kind];
     const alpha = Math.min(1, (this.time - b.born) * 1.5) * (lit ? 1 : 0.25);
     g.globalAlpha = alpha;
     g.beginPath(); g.arc(b.x, b.y, b.r, 0, TAU);
@@ -588,14 +943,17 @@ export class View {
       g.font = font; g.lineWidth = 4; g.strokeStyle = "#070b14"; g.strokeText(s, b.x, y); g.fillStyle = fill; g.fillText(s, b.x, y);
     };
     const mono = "ui-monospace, 'SF Mono', Consolas, monospace";
-    text(short(n.label), b.y + b.r + 14, guest ? "600 15px system-ui, sans-serif" : `12px ${mono}`, guest ? "#f0f6ff" : "#c3cee0");
-    const name = guest && !demo ? this.model.guestName(n.id) : "", load = guest ? this.model.load(n.id, performance.now()) : undefined, base = b.y + b.r + (name ? 48 : 31);
-    if (load) { g.font = "600 13px system-ui, sans-serif"; g.fillStyle = "#d9fff5"; g.fillText(percent(load.part), b.x, b.y + 0.5); }
-    if (name) text(short(name, 24, true), b.y + b.r + 31, "13px system-ui, sans-serif", "#b9d3ea");
+    const deck = this.mode === "deck", k = deck ? 0.86 : 1, below = (d: number) => b.y + b.r + d * k; // ブリッジの図では、一回り小さくする
+    const px = (size: number) => `${(size * k).toFixed(1)}px`;
+    const long = deck && n.kind === "lan" && n.label.includes(":"); // 長い IPv6 は隣の名前に重なるので、選ぶか重ねたときだけ全部出す
+    text(short(n.label, long ? focus === n.id ? 45 : 15 : 30), below(14), guest ? `600 ${px(15)} system-ui, sans-serif` : `${px(12)} ${mono}`, guest ? "#f0f6ff" : "#c3cee0");
+    const name = guest && !demo ? this.model.guestName(n.id) : "", load = guest ? this.model.load(n.id, clock.now()) : undefined, base = below(name ? 48 : 31);
+    if (load) { g.font = `600 ${px(13)} system-ui, sans-serif`; g.fillStyle = "#d9fff5"; g.fillText(percent(load.part), b.x, b.y + 0.5); }
+    if (name) text(short(name, deck ? 17 : 24, true), below(31), `${px(13)} system-ui, sans-serif`, "#b9d3ea");
     const stopping = guest ? this.model.blockCount(Number(n.id.slice(1))) : 0;
-    if (stopping) text(T`${stopping} 件を止めています`, b.y - b.r - 13, "600 12px system-ui, sans-serif", "#ff9aa5");
-    if (n.sub) text(n.sub, guest ? base : b.y + b.r + 29, `12px ${mono}`, "#93a2ba");
-    if (n.geo) text(short(n.geo, 26, true), b.y + b.r + (n.sub ? 44 : 29), "11.5px system-ui, sans-serif", "#b39a86");
+    if (stopping) text(T`${stopping} 件を止めています`, b.y - b.r - (deck && (this.model.ports.get(n.id)?.length ?? 0) > 2 ? 32 : 13), "600 12px system-ui, sans-serif", "#ff9aa5");
+    if (n.sub && !(n.kind === "cast" && deck)) text(deck && focus !== n.id ? n.sub.replace(/, .*/, " …") : n.sub, guest ? base : below(29), `${px(12)} ${mono}`, "#93a2ba");
+    if (n.geo) text(short(n.geo, 26, true), below(n.sub ? 44 : 29), "11.5px system-ui, sans-serif", "#b39a86");
     g.globalAlpha = 1;
   }
 }

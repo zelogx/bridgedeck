@@ -4,6 +4,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,8 @@ import (
 
 	"github.com/zelogx/bridgedeck/internal/auth"
 	"github.com/zelogx/bridgedeck/internal/block"
+	"github.com/zelogx/bridgedeck/internal/connect"
+	"github.com/zelogx/bridgedeck/internal/diagnose"
 	"github.com/zelogx/bridgedeck/internal/record"
 	"github.com/zelogx/bridgedeck/internal/schema"
 	"github.com/zelogx/bridgedeck/internal/tally"
@@ -33,11 +38,16 @@ type fakePVE struct {
 	mu     sync.Mutex
 	groups map[string]string
 	off    map[string]bool
+	down   bool
 }
 
 func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		w.WriteHeader(595)
+		return
+	}
 	reply := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	if path != "/access/ticket" && r.Header.Get("Authorization") != "PVEAPIToken=t@pve!x=1" {
@@ -105,7 +115,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), auth: auth.New(b)}
+	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), diag: diagnose.New(time.Now(), func(string) bool { return false }), auth: auth.New(b)}
 	h.auth.OnRole = h.roleChanged
 	if h.captures, err = newCaptures(filepath.Join(dir, "none.sock"), filepath.Join(dir, "x"), func([]byte) {}); err != nil {
 		t.Fatal(err)
@@ -131,6 +141,10 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(func() { ln.Close() })
 	h.blocks = &blocks{c: block.Dial(sock), guests: map[int]bool{104: true}}
 	h.mine = []string{"203.0.113.5"}
+	if h.conns, err = newConnections(filepath.Join(dir), "ca", filepath.Join(dir, "token")); err != nil {
+		t.Fatal(err)
+	}
+	h.auth.Owners, h.auth.OnGone = h.makers, h.lostRights
 	s := httptest.NewTLSServer(newHandler(h))
 	t.Cleanup(s.Close)
 	return &rig{t, f, h, s, asked}
@@ -195,6 +209,11 @@ func TestEveryDoor(t *testing.T) {
 		{"POST", "/api/blocks", `{"net":"8.8.8.0/24","rst":true,"seconds":60}`, deny, deny, open},
 		{"POST", "/api/blocks/delete", `{"net":"8.8.8.0/24"}`, deny, deny, open},
 		{"POST", "/api/blocks/clear", "", deny, deny, open},
+		{"GET", "/api/connections", "", open, open, open},
+		{"GET", "/api/consoles", "", open, open, open},
+		{"POST", "/api/connections", "{}", open, open, open},
+		{"POST", "/api/connections/remove", `{"id":"x"}`, open, open, open},
+		{"POST", "/mcp", "{}", 401, 401, 401}, // ログインしていても、合言葉がなければ通さない
 	} {
 		for _, c := range []struct {
 			who, cookie string
@@ -343,5 +362,165 @@ func TestBlocks(t *testing.T) {
 		if s := string(g.h.blockStatus(g.h.auth.Find(r))); strings.Contains(s, "secret-name") != want || !strings.Contains(s, "8.8.8.0/24") {
 			t.Error(user, s)
 		}
+	}
+}
+
+// AI のアプリの接続: 作ったファイルの合言葉で診断だけが読め、取り消しか、作った人の権限の喪失で使えなくなる
+func TestConnection(t *testing.T) {
+	g := newRig(t)
+	g.h.setStatus(true)
+	_, _, capt := g.login("cap@pve", "good", "")
+	_, _, view := g.login("view@pve", "good", "")
+	token := func(cookie string) string {
+		r, _ := http.NewRequest("POST", g.srv.URL+"/api/connections", strings.NewReader("{}"))
+		r.Header.Set("Origin", g.srv.URL)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Cookie", cookie)
+		w, err := g.srv.Client().Do(r)
+		if err != nil || w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Disposition"), ".mcpb") {
+			t.Fatal(w, err)
+		}
+		b, _ := io.ReadAll(w.Body)
+		z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, _ := z.Open("server/connection.json")
+		var v struct {
+			Token, Host, Port string
+			Offline           map[string]json.RawMessage
+		}
+		if json.NewDecoder(f).Decode(&v) != nil || v.Host != "127.0.0.1" || !strings.HasSuffix(g.srv.URL, ":"+v.Port) || len(v.Offline) != 2 {
+			t.Fatal(v.Host, v.Port, len(v.Offline))
+		}
+		return v.Token
+	}
+	ask := func(path, tok, body string) (int, string) {
+		r, _ := http.NewRequest("POST", g.srv.URL+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", g.srv.URL)
+		w, err := g.srv.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(w.Body)
+		return w.StatusCode, string(b)
+	}
+	const call = "{\"jsonrpc\":\"2.0\",\n\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"NAME\",\"arguments\":{}}}"
+	a := token(capt)
+	for name, want := range map[string]string{"diagnose": `\"collector\":true`, "network": `\"nics\":`, "explain": "t@pve"} { // 試験では、説明書の代わりに別のファイルを読ませている
+		if st, s := ask("/mcp", a, strings.Replace(call, "NAME", name, 1)); st != 200 || !strings.Contains(s, want) {
+			t.Error(name, st, s)
+		}
+	}
+	if st, _ := ask("/mcp", a, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); st != 202 {
+		t.Error(st)
+	}
+	for _, x := range []string{"", "[", strings.Repeat(" ", 70<<10) + "{}"} {
+		if st, _ := ask("/mcp", a, x); st != 400 {
+			t.Error(len(x), st)
+		}
+	}
+	for _, p := range []string{"/api/dns-names", "/api/captures", "/api/connections", "/api/blocks/clear"} { // 合言葉では、ほかの入口は開かない
+		if st, _ := ask(p, a, "{}"); st != 401 {
+			t.Error(p, st)
+		}
+	}
+	_, l := g.call("GET", "/api/connections", "", capt)
+	var v []struct{ ID, User, Hash string }
+	if json.Unmarshal([]byte(l), &v) != nil || len(v) != 1 || v[0].User != "cap@pve" || strings.Contains(l, "hash") {
+		t.Fatal(l)
+	}
+	if w, _ := g.call("POST", "/api/connections/remove", `{"id":"`+v[0].ID+`"}`, capt); w.StatusCode != 204 {
+		t.Error(w.StatusCode)
+	}
+	if st, _ := ask("/mcp", a, "{}"); st != 401 {
+		t.Error("取り消した後も使える", st)
+	}
+	// 見るだけの人は、自分の分だけを作り、見て、取り消せる
+	b, c := token(capt), token(view)
+	if _, l := g.call("GET", "/api/connections", "", view); json.Unmarshal([]byte(l), &v) != nil || len(v) != 1 || v[0].User != "view@pve" {
+		t.Error("見るだけの人の一覧", l)
+	}
+	if _, l := g.call("GET", "/api/connections", "", capt); json.Unmarshal([]byte(l), &v) != nil || len(v) != 2 {
+		t.Error("キャプチャできる人の一覧", l)
+	}
+	for _, x := range v {
+		if x.User == "cap@pve" {
+			g.call("POST", "/api/connections/remove", `{"id":"`+x.ID+`"}`, view)
+		}
+	}
+	if st, _ := ask("/mcp", b, "{}"); st != 202 {
+		t.Error("ほかの人の分を取り消せた", st)
+	}
+	g.pve.mu.Lock()
+	g.pve.groups["cap@pve"], g.pve.off["view@pve"] = "", true
+	g.pve.mu.Unlock()
+	g.h.auth.Check(context.Background())
+	if st, _ := ask("/mcp", b, "{}"); st != 202 {
+		t.Error("キャプチャの権限だけを失った人の分も消えた", st)
+	}
+	if st, _ := ask("/mcp", c, "{}"); st != 401 {
+		t.Error("見る権限を失った後も使える", st)
+	}
+}
+
+// 合言葉は、PVE に権限を確かめられないままでは使い続けられず、待っている間に取り消されたら答えない
+func TestMCPLimits(t *testing.T) {
+	g := newRig(t)
+	ask := func(tok, body string) int {
+		r, _ := http.NewRequest("POST", g.srv.URL+"/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w, err := g.srv.Client().Do(r)
+		if err != nil {
+			t.Error(err)
+			return 0
+		}
+		w.Body.Close()
+		return w.StatusCode
+	}
+	_, tok, err := g.h.conns.Create("view@pve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ahead atomic.Int64
+	g.h.auth.SetClock(func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) })
+	g.h.auth.Check(context.Background())
+	if st := ask(tok, "{}"); st != 202 {
+		t.Fatal(st)
+	}
+	g.pve.mu.Lock()
+	g.pve.down = true
+	g.pve.mu.Unlock()
+	ahead.Store(int64(4 * time.Minute))
+	g.h.auth.Check(context.Background())
+	if st := ask(tok, "{}"); st != 202 {
+		t.Error("少しの間つながらないだけで、使えなくなった", st)
+	}
+	ahead.Store(int64(6 * time.Minute))
+	g.h.auth.Check(context.Background())
+	if st := ask(tok, "{}"); st != 503 {
+		t.Error("権限を確かめられないのに、使い続けられる", st)
+	}
+	g.pve.mu.Lock()
+	g.pve.down = false
+	g.pve.mu.Unlock()
+	g.h.auth.Check(context.Background())
+	if st := ask(tok, "{}"); st != 202 {
+		t.Error("PVE が戻っても使えない", st)
+	}
+
+	g.h.mu.Lock()
+	g.h.up = true // 動いていないと、待たずに答える
+	g.h.mu.Unlock()
+	got := make(chan int)
+	go func() {
+		got <- ask(tok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"diagnose","arguments":{"wait_seconds":2}}}`)
+	}()
+	time.Sleep(700 * time.Millisecond)
+	_ = g.h.dropConnections(func(connect.Conn) bool { return true }, func(connect.Conn) {})
+	if st := <-got; st != 401 {
+		t.Error("取り消した後に、答えが届いた", st)
 	}
 }

@@ -5,9 +5,11 @@ package flow
 
 import (
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/zelogx/bridgedeck/internal/nic"
+	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
 func TestLayout(t *testing.T) {
@@ -71,5 +73,38 @@ func TestFlow(t *testing.T) {
 	f := k.flow(nic.NIC{VMID: 101, Net: "net0"}, rawVal{})
 	if f.Src != "10.0.0.1" || f.Sport != 443 || f.Dir != "in" {
 		t.Errorf("%+v", f)
+	}
+}
+
+func TestKeep(t *testing.T) {
+	big, syn := schema.Flow{Bytes: 9000}, schema.Flow{Bytes: 74, Flags: schema.TCPFlags{SYN: 1}}
+	out, cut := keep([]schema.Flow{big, big, big, big, big, syn, {Bytes: 70}, syn, syn}, 4)
+	if len(out) != 6 || out[4].Flags.SYN != 1 || out[5].Flags.SYN != 1 || len(cut) != 3 {
+		t.Errorf("out=%v cut=%v", out, cut)
+	}
+	if out, cut := keep([]schema.Flow{big, syn}, 2); len(out) != 2 || cut != nil {
+		t.Errorf("out=%v cut=%v", out, cut)
+	}
+}
+
+func TestAsk(t *testing.T) {
+	if s := unsafe.Sizeof(askVal{}); s != 32 {
+		t.Errorf("askVal %d", s)
+	}
+	const sec = uint64(time.Second)
+	for name, c := range map[string]struct {
+		v    askVal
+		want bool
+	}{
+		"3 回聞いて、返事がない":   {askVal{First: 97 * sec, Last: 99 * sec, N: 3}, true},
+		"まだ 2 回":         {askVal{First: 98 * sec, Last: 99 * sec, N: 2}, false},
+		"いま聞いたところ":       {askVal{First: 97 * sec, Last: 100*sec - 1, N: 3}, false},
+		"返事が来た":          {askVal{First: 97 * sec, Last: 99 * sec, Answered: 99 * sec, N: 3}, false},
+		"前は返事があり、その後はない": {askVal{First: 97 * sec, Last: 99 * sec, Answered: 50 * sec, N: 3}, true},
+		"もう聞いていない":       {askVal{First: 10 * sec, Last: 12 * sec, N: 3}, false},
+	} {
+		if c.v.silent(100*sec) != c.want {
+			t.Error(name)
+		}
 	}
 }

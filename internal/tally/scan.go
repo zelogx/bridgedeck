@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
@@ -64,6 +65,42 @@ func (t *Tally) touch(a netip.Addr, port uint16, at int64, country, org string, 
 	if t.netPorts++; t.netPorts > maxNetPorts {
 		t.evictNets()
 	}
+}
+
+// Scanned は、ポートを巡るスキャンとみなしたまとまりから、前に聞かれた後に来た分。
+type Scanned struct {
+	Net          string
+	Country, Org string
+	VMID         int
+	Kinds        int // これまでに試したポートの種類
+	Count        int // 今回来た SYN
+}
+
+func (t *Tally) scan(k netip.Prefix, syn int) {
+	n := t.st.Nets[k]
+	if n == nil || len(n.Ports) < scanKinds {
+		return
+	}
+	if t.scanned == nil {
+		t.scanned = map[netip.Prefix]*Scanned{}
+	}
+	s := t.scanned[k]
+	if s == nil {
+		s = &Scanned{Net: k.String()}
+		t.scanned[k] = s
+	}
+	s.Country, s.Org, s.VMID, s.Kinds, s.Count = n.Country, n.Org, n.VMID, len(n.Ports), s.Count+syn
+}
+
+// Scans は、溜まった分を返して空にする。
+func (t *Tally) Scans() []Scanned {
+	var out []Scanned
+	for _, s := range t.scanned {
+		out = append(out, *s)
+	}
+	t.scanned = nil
+	slices.SortFunc(out, func(a, b Scanned) int { return strings.Compare(a.Net, b.Net) })
+	return out
 }
 
 // 古いものからまとめて 1 割捨てる

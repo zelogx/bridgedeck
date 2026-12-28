@@ -32,6 +32,9 @@ func (t *Tally) AddSYNs(l []schema.SYN, mine []string, now time.Time) {
 	}
 }
 
+// Tool は、その SYN を作った道具の見当。分からなければ空
+func (t *Tally) Tool(s schema.SYN, mine []string) string { return tool(s, mine) }
+
 // tool は、よく知られた目印から道具の見当を付ける。設定で変えられるので、当てはまらなくても否定はできない。
 func tool(s schema.SYN, mine []string) string {
 	if s.V6 {

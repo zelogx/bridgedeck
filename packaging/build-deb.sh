@@ -22,14 +22,14 @@ install -m 755 packaging/bridgedeck "$R/usr/bin/"
 install -m 755 deploy/auth-setup.sh deploy/auth-cert.sh "$L/"
 install -m 644 packaging/cleanup.sh packaging/lang.sh packaging/sink.sh "$L/"
 install -m 644 packaging/units/* "$R/usr/lib/systemd/system/"
-install -m 644 README.md README_jp.md LICENSE "$DOC/"
+install -m 644 README.md README_jp.md COUNTING.md COUNTING_jp.md LICENSE "$DOC/"
 # 使っている部品の一覧（SBOM）と、そのライセンス。実行ファイルに本当に入っているものだけ
 ver() { dpkg-query -W -f '${Version}' "$1"; }
 O=dist/bridgedeck_${V}_amd64.deb; SBOM=${O%.deb}.cdx.json; MODS=$(mktemp)
 trap 'rm -rf "${R:?}" "${MODS:?}"' EXIT
-go run ./tools/sbom -version "$V" -libbpf "$(ver libbpf-dev)" "$L"/bridgedeck-{block,capture,collector,line,web} > "$SBOM"
+go run ./tools/sbom -version "$V" -libbpf "$(ver libbpf-dev)" "$L"/bridgedeck-{block,capture,collector,line,mcp,web} > "$SBOM"
 install -m 644 "$SBOM" "$DOC/sbom.cdx.json"
-go version -m "$L"/bridgedeck-{block,capture,collector,line,web} | awk '$1=="dep"{print $2, $3}' | LC_ALL=C sort -u > "$MODS"
+go version -m "$L"/bridgedeck-{block,capture,collector,line,mcp,web} | awk '$1=="dep"{print $2, $3}' | LC_ALL=C sort -u > "$MODS"
 {
   echo "Zelogx Bridgedeck $V"; echo "© 2026 Zelogx"; echo "Source: https://github.com/zelogx/bridgedeck"; echo; echo "License: AGPL-3.0-only (full text in LICENSE in this directory)."; echo "Exception: the eBPF programs (bpf/) are GPL-2.0-only OR BSD-2-Clause."; echo "No permission to use the Zelogx or Bridgedeck names and logos is included."; echo; echo "==== eBPF programs"; cat LICENSES/BSD-2-Clause.txt; echo; echo "Full text of GPL-2.0: /usr/share/common-licenses/GPL-2"; echo; echo "Licenses of the bundled components:"
   echo; echo "==== Go ($(go env GOVERSION))"
@@ -41,7 +41,7 @@ go version -m "$L"/bridgedeck-{block,capture,collector,line,web} | awk '$1=="dep
 {
   echo "Package: bridgedeck"; echo "Version: $V"; echo "Architecture: amd64"; echo "Maintainer: Zelogx"; echo "Section: net"; echo "Priority: optional"
   echo "Installed-Size: $(find "$R" -type f ! -path "*/DEBIAN/*" -printf "%s\n" | awk '{s+=$1} END{print int(s/1024)+1}')"
-  echo "Depends: pve-manager (>= 9), systemd, perl, libjson-perl, openssl, curl, iproute2, tcpdump"
+  echo "Depends: pve-manager (>= 9), systemd, perl, libjson-perl, openssl, curl, iproute2, tcpdump, socat, util-linux"
   echo "Description: live network view for Proxmox VE"
   echo " Shows the traffic of your VMs and containers, inbound connections and port scans"
   echo " in the browser. Run \"bridgedeck setup\" after installation."

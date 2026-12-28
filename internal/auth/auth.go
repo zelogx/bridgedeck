@@ -66,17 +66,22 @@ type Manager struct {
 	now     func() time.Time
 	OnRole  func(*Session)    // キャプチャできるかが変わった
 	OnLost  func(user string) // グループから外れた・見られなくなった
+	OnGone  func(user string) // 見られなくなった（消された・無効になったも含む）
 	Owners  func() []string   // セッションがなくても権限を見続ける人（キャプチャを動かしている人）
 	busy    chan struct{}     // PVE に同時に確かめる数
 	mu      sync.Mutex
 	byToken map[[32]byte]*Session
 	fails   map[string][]time.Time
 	log     []Record
+	seen    map[string]time.Time // 見る権限を、最後に確かめられた時刻
 }
 
 func New(p backend) *Manager {
-	return &Manager{pve: p, now: time.Now, OnRole: func(*Session) {}, OnLost: func(string) {}, Owners: func() []string { return nil }, busy: make(chan struct{}, 4), byToken: map[[32]byte]*Session{}, fails: map[string][]time.Time{}}
+	return &Manager{pve: p, now: time.Now, OnRole: func(*Session) {}, OnLost: func(string) {}, OnGone: func(string) {}, Owners: func() []string { return nil }, busy: make(chan struct{}, 4), byToken: map[[32]byte]*Session{}, fails: map[string][]time.Time{}, seen: map[string]time.Time{}}
 }
+
+// SetClock は、試験で時刻を進めるため。動かし始める前に呼ぶ。
+func (m *Manager) SetClock(now func() time.Time) { m.now = now }
 
 // Record は、操作の記録。正本は journal で、ここにあるのは画面で見るための直近の分。
 type Record struct {
@@ -383,6 +388,19 @@ func (m *Manager) IPs() (l []string) {
 	return l
 }
 
+// Confirmed は、user の見る権限を、最近確かめられているか。ログインしていない人（AI の接続を作った人）にも、画面と同じ期限を当てる。
+// まだ一度も確かめていなければ、いまから数える。
+func (m *Manager) Confirmed(user string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	at, ok := m.seen[user]
+	if !ok {
+		at = m.now()
+		m.seen[user] = at
+	}
+	return m.now().Sub(at) <= staleView
+}
+
 // Run は、期限と権限を確かめ直し続ける。
 func (m *Manager) Run(ctx context.Context) {
 	t := time.NewTicker(recheck)
@@ -408,6 +426,11 @@ func (m *Manager) Check(ctx context.Context) {
 	for _, s := range m.byToken {
 		users[s.User] = true
 	}
+	for u := range m.seen {
+		if !users[u] {
+			delete(m.seen, u)
+		}
+	}
 	m.mu.Unlock()
 	for u := range users {
 		at := m.now()
@@ -423,11 +446,13 @@ func (m *Manager) Check(ctx context.Context) {
 				}
 				return ""
 			})
+			m.OnGone(u)
 			m.OnLost(u)
 			continue
 		}
 		var changed []*Session
 		m.mu.Lock()
+		m.seen[u] = at
 		for _, s := range m.byToken {
 			if s.User == u {
 				s.checked = at

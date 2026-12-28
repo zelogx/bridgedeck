@@ -51,12 +51,24 @@ export interface Name { ip: string; name: string; verified: boolean; source: str
 // Edge の量は NIC の間を流れた分すべて。Service は、ルーターを通り抜けた分（Path）を除いたもの
 // キャプチャで絞るときの指定。どのゲストのどの NIC で、どの相手の、何を取るか
 export interface Target { vmid: number; nic: string; peer: string; proto: number; port: number }
-export interface Service { name: string; ab: number; ba: number; seen: number; target: Target }
+// fresh は、いまの集計ではじめて見えた接続の数。init は、それを始めた側の丸
+// 止まった接続を、FW のどこが止めるかを聞くときの指定
+export interface Ask { from: string; to: string; port: number; proto: string }
+export interface Silent { vmid: number; nic: string; ip: string; gateway: boolean }
+export interface Service { name: string; ab: number; ba: number; seen: number; target: Target; fresh: number; init: string;
+  wait?: Map<string, { to: number; key: string; at: number; ask: Ask } | null>; // 送り出した丸 → 相手のゲストに入るのを、まだ見ていない分。届いていれば null
+}
 export interface Edge {
   id: string; a: string; b: string; ab: number; ba: number; seen: number;
   services: Map<string, Service>;
   bridges: Map<string, number>; // 通ったブリッジ → 最後に見た時刻
+  over: Map<string, { ab: number; ba: number }>; // 通ったブリッジ → いまの量。2 台が 2 つのブリッジで話していることがある
+  nics: Map<string, Map<string, number>>; // 「ゲスト|ブリッジ」 → NIC ごとの、最近の量。線をどの NIC から出すかを決める
+  asks?: Map<string, Ask>; // 送り出した側 → 止まっている接続
+  stuck?: string[]; // 分かった結果。空なら相手に届いた。あれば、止まっていて、送り出した側。まだ分からなければ undefined
 }
+// つなぎ先の種類。routed は、ホストがこの網のゲートウェイになれること
+export interface BridgeKind { name: string; type: string; vlan_aware?: boolean; vxlan?: boolean; uplinks: string[]; zone?: string; zone_type?: string; routed?: boolean; ips?: string[] }
 export interface Geo { ip: string; country: string; asn: number; org: string }
 // 国ごとのまとめ。from は外から始まった接続、out は今の通信量（両方向、bps）
 export interface Country { code: string; ips: number; syn: number; seen: number; out: number; peers: number }
@@ -91,7 +103,7 @@ export type Span = "day" | "week" | "all";
 // ゲスト via を通り抜けた、a と b の間の通信。
 // how: same = 同じ通信が入って出た、conn = NAT の前後が同じ接続、guess = ポートからの推定、none = 出ていく側が見えない
 export type How = "none" | "guess" | "conn" | "same";
-export interface Path { id: string; a: string; via: string; b: string; name: string; ab: number; ba: number; seen: number; how: How; target: Target;
+export interface Path { id: string; a: string; via: string; b: string; name: string; ab: number; ba: number; seen: number; how: How; target: Target; fresh: number; init: string;
   first: number;  // 見え始めた時刻
   passed: number; // 出ていくのを最後に見た時刻
   from: string;   // ルーターに最後に送り込んだ側
@@ -108,7 +120,7 @@ interface End { guest: string; peer: string; f: Flow; at: number }
 
 // ある 5 タプルを、どのゲストの NIC で見たか
 type Seen = Map<number, number>; // vmid → 最後に見た時刻
-interface Sight { outs: Seen; ins: Seen; seen: number; conn?: string; inner?: { router: string; f: Flow; path: string }; loop?: { id: string; role: LoopRole } }
+interface Sight { born?: number; outs: Seen; ins: Seen; seen: number; conn?: string; inner?: { router: string; f: Flow; path: string }; loop?: { id: string; role: LoopRole } }
 interface Hop { f: Flow; from: string; to: string; src: string; dst: string; bps: number }
 
 export const MAX_PEERS = 40;       // これを超えた相手は「ほかの相手」にまとめる
@@ -122,6 +134,8 @@ const RANK: Record<How, number> = { none: 0, guess: 1, conn: 2, same: 3 };
 
 const PROTO: Record<number, string> = { 1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP", 47: "GRE", 50: "ESP", 58: "ICMPv6", 88: "EIGRP", 89: "OSPF", 103: "PIM", 112: "VRRP", 132: "SCTP" };
 
+// 一斉送信の丸。ブリッジの中だけに届くので、ブリッジごとに分ける
+export const castId = (bridge?: string): string => bridge ? `cast:${bridge}` : "cast";
 export function isCast(ip: string): boolean {
   if (ip.includes(":")) return ip.startsWith("ff");
   const first = Number(ip.split(".")[0]);
@@ -252,6 +266,8 @@ export class Model {
       if (n.kind === "guest" && !live.has(n.id)) this.remove(n.id);
     }
     for (const [ip, vmid] of this.addr) if (!live.has(`g${vmid}`)) this.addr.delete(ip);
+    this.ownTold();
+    this.subs();
   }
 
   // 名前とコアの数は guests.snapshot、使用量は guests.cpu で届く。NIC より先に届くことも、止まった VM の分が届くこともある
@@ -357,8 +373,52 @@ export class Model {
     const g = this.geo.get(node.ip);
     node.geo = g ? [g.org, g.country && `(${g.country})`].filter(Boolean).join(" ") : "";
     if (!g?.org && [...this.icmp.values()].some(x => x.e.from === node.ip && x.e.dst !== node.ip)) node.geo = T("途中のルーター");
+    if (this.hostIps.has(node.ip)) node.geo = T("このホスト");
     const mine = this.exits().find(e => e.public === node.ip);
     if (mine) node.geo = T`自分のパブリック IP${mine.bridge ? T`（${mine.bridge}）` : ""}`;
+  }
+
+  private kinds = new Map<string, BridgeKind>();
+  private routes: { to: string; dev: string }[] = [];
+  setBridges(l: BridgeKind[], routes: { to: string; dev: string }[]): void {
+    this.kinds = new Map(l.map(b => [b.name, b]));
+    const bits = (r: { to: string }) => Number(r.to.split("/")[1]);
+    this.routes = [...routes].sort((a, b) => bits(b) - bits(a)); // 細かい経路が先
+    this.hostIps = new Map(l.flatMap(b => (b.ips ?? []).map(ip => [ip, b.name] as [string, string])));
+    this.renameAll();
+  }
+  private hostIps = new Map<string, string>();
+  // その IP をホスト自身が持っていれば、持っているブリッジ
+  hostOn(ip: string): string | undefined { return this.hostIps.get(ip); }
+  hostIp(bridge: string): string { return this.kinds.get(bridge)?.ips?.[0] ?? ""; }
+  // 「VXLAN ゾーン（devpj01）」「このホストがルーティング」など。分からなければ空
+  kindOf(bridge: string): string[] {
+    const b = this.kinds.get(bridge);
+    if (!b || b.type === "unknown") return [];
+    const zone = { vxlan: "VXLAN", vlan: "VLAN", qinq: "QinQ", evpn: "EVPN", simple: "Simple" }[b.zone_type ?? ""] ?? b.zone_type ?? "SDN";
+    const out = [b.zone ? T`${zone} ゾーン（${b.zone}）` : b.type === "open-vswitch" ? "Open vSwitch" : b.vxlan ? T("VXLAN につながるブリッジ") : T("Linux ブリッジ")];
+    if (b.vlan_aware) out.push("VLAN aware");
+    if (b.uplinks.length) out.push(T`物理側: ${b.uplinks.join(T("、"))}`);
+    else if (b.type === "linux-bridge" && !b.zone && !b.vxlan) out.push(T("物理 NIC なし"));
+    if (b.routed && !b.uplinks.length) out.push(T("このホストがルーティング"));
+    return out;
+  }
+  uplinks(bridge: string): string[] { return this.kinds.get(bridge)?.uplinks ?? []; }
+  // 物理 NIC から、直接外に出られるブリッジか。種類が分からないものと Open vSwitch は、出られるものとして扱う
+  outlet(bridge: string): boolean {
+    const b = this.kinds.get(bridge);
+    return this.beyond(bridge, "") === bridge && (!b || b.type !== "linux-bridge" || b.uplinks.length > 0);
+  }
+  routed(bridge: string): boolean { return !!this.kinds.get(bridge)?.routed; }
+  // ゲストの NIC では bridge で見えた相手が、実際にいる側のブリッジ。間でホストがルーティングしていれば、経路の先になる。
+  // ホストの経路で決められないとき（ゲストのルーターの先、IPv6 など）は、見えたブリッジのまま。
+  // ip が空なら、インターネットの側
+  beyond(bridge: string, ip: string): string {
+    const b = this.kinds.get(bridge);
+    if (!b || ip.includes(":")) return bridge;
+    const r = this.routes.find(r => inNet(ip || "0.0.0.0", r.to));
+    if (!r || r.dev === bridge) return bridge;
+    return b.routed || (b.vxlan && !r.to.endsWith("/0")) ? r.dev : bridge; // VXLAN では、ほかのノードがゲートウェイのこともある
   }
 
   setExits(l: Exit[]): void { this.hostExits = l; this.renameAll(); }
@@ -409,14 +469,60 @@ export class Model {
     for (const [ip, vmid] of this.addr) {
       if (this.sure.has(`${vmid}|${family(ip)}`) || owner.has(ip)) this.addr.delete(ip);
     }
-    const sub = new Map<number, string[]>();
+    this.seenIps = list.filter(n => owner.get(n.ip) === n.vmid);
     for (const [ip, vmid] of owner) {
       this.own(ip, vmid);
-      if (!ip.includes(":")) sub.set(vmid, [...sub.get(vmid) ?? [], ip]);
-    }
-    for (const [vmid, ips] of sub) {
       const n = this.nodes.get(`g${vmid}`);
-      if (n) { n.sub = ips.sort().slice(0, 2).join(", ") + (ips.length > 2 ? " …" : ""); n.seen = now; }
+      if (n) n.seen = now;
+    }
+    this.ownTold();
+    this.subs();
+  }
+  // まだ通信から分かっていない IP は、PVE に聞いた持ち主を使う。NIC が 2 つのゲストで、片方の IP だけが先に分かったとき、
+  // もう片方の IP を別の機器として出さないため。複数のゲストに書いてある IP（VNet ごとに同じ IP を使うときなど）は決めない
+  private toldOwner = new Map<string, number>();
+  private ownTold(): void {
+    for (const [ip, vmid] of this.toldOwner) if (!this.claimed.has(ip) && this.addr.get(ip) === vmid) this.addr.delete(ip);
+    this.toldOwner.clear();
+    const twice = new Set<string>();
+    for (const a of this.toldIps) for (const ip of a.ips) {
+      if ((this.toldOwner.get(ip) ?? a.vmid) !== a.vmid) twice.add(ip);
+      this.toldOwner.set(ip, a.vmid);
+    }
+    for (const [ip, vmid] of this.toldOwner) {
+      if (twice.has(ip) || this.claimed.has(ip) || !this.nodes.has(`g${vmid}`)) this.toldOwner.delete(ip); else this.own(ip, vmid);
+    }
+  }
+  private seenIps: Neighbor[] = []; // 通信から分かった分
+  private toldIps: { vmid: number; nic: string; ips: string[]; gateway?: string }[] = []; // PVE に聞いた分
+  private quiet: { vmid: number; nic: string; ip: string }[] = [];
+  setSilent(l: { vmid: number; nic: string; ip: string }[]): void { this.quiet = l; }
+  // ARP で聞いているのに、返事がない相手。ゲートウェイなら、ゲストは外に何も送れず、通信としては何も見えない
+  silent(): Silent[] {
+    return this.quiet.map(q => {
+      const bridge = this.ports.get(`g${q.vmid}`)?.find(p => p.nic === q.nic)?.bridge, e = this.exits().find(e => e.bridge === bridge);
+      const told = this.toldIps.find(a => a.vmid === q.vmid && a.nic === q.nic)?.gateway;
+      return { ...q, gateway: q.ip === told || !!bridge && !!e && q.ip === (e.gateway || e.ip) };
+    });
+  }
+  setAddrs(l: { vmid: number; nic: string; ips: string[]; gateway?: string }[]): void {
+    this.toldIps = l;
+    for (const a of l) for (const ip of a.ips) if (ip.includes(":") && !isPrivate(ip)) this.lan64.add(prefix64(ip));
+    this.ownTold();
+    this.subs();
+  }
+  // その NIC の IP。IPv4 が先。通信でほかのゲストのものだと分かった IP は入れない
+  ipsOf(vmid: number, nic: string): string[] {
+    const told = this.toldIps.find(a => a.vmid === vmid && a.nic === nic)?.ips.filter(ip => !this.seenIps.some(n => n.ip === ip)) ?? [];
+    const seen = this.seenIps.filter(n => n.vmid === vmid && n.nic === nic).map(n => n.ip).sort((a, b) => a.includes(":") || b.includes(":") ? 0 : ip4(a) - ip4(b));
+    const all = this.toldIps.find(a => a.vmid === vmid && a.nic === nic)?.ips.filter(ip => told.includes(ip) || seen.includes(ip)) ?? [], l = [...new Set([...all, ...seen])]; // PVE が返す順では、主な IP が先
+    return [...l.filter(ip => !ip.includes(":")), ...l.filter(ip => ip.includes(":"))];
+  }
+  // 丸の下に出す IP。NIC の順
+  private subs(): void {
+    for (const [id, ports] of this.ports) {
+      const n = this.nodes.get(id), ips = [...new Set([...ports.flatMap(p => this.ipsOf(p.vmid, p.nic)), ...this.seenIps.filter(s => `g${s.vmid}` === id).map(s => s.ip)])].filter(ip => !ip.includes(":"));
+      if (n && ips.length) n.sub = ips.slice(0, 2).join(", ") + (ips.length > 2 ? " …" : "");
     }
   }
 
@@ -429,11 +535,12 @@ export class Model {
   apply(d: FlowsDelta, now: number): void {
     const toBps = 8000 / Math.max(d.interval_ms, 1);
     for (const n of this.nodes.values()) n.bps = 0;
-    for (const p of this.paths.values()) p.ab = p.ba = 0;
+    for (const p of this.paths.values()) p.ab = p.ba = p.fresh = 0;
     for (const l of this.loops.values()) l.ab = l.ba = 0;
     for (const e of this.edges.values()) {
-      e.ab = e.ba = 0;
-      for (const s of e.services.values()) s.ab = s.ba = 0;
+      e.ab = e.ba = 0; e.over.clear();
+      for (const l of e.nics.values()) for (const [nic, v] of l) l.set(nic, v * 0.7); // 少しずつ忘れる。毎回入れ替わると、線が行き来して見づらい
+      for (const s of e.services.values()) s.ab = s.ba = s.fresh = 0;
     }
     this.net.clear();
     this.others = d.others.bytes * toBps;
@@ -464,7 +571,13 @@ export class Model {
     const direct: Hop[] = [], passing: { h: Hop; p: Path }[] = [];
     for (const f of flows) {
       const h = this.hop(f, f.bytes * toBps, now);
-      if (!h) continue;
+      if (!h) { // 受けた側の NIC も覚える
+        for (const v of f.dir === "in" ? this.sights.get(tuple(f))!.outs.keys() : []) {
+          const [me, o] = [`g${f.vmid}`, `g${v}`], e = v !== f.vmid && this.edges.get(me < o ? `${me}|${o}` : `${o}|${me}`);
+          if (e) this.touch(e, f);
+        }
+        continue;
+      }
       this.edge(h, now);
       if (f.tcp_flags.zwin) { const name = serviceName(f); this.zeros.set(`${h.from}|${h.to}|${name}`, { from: h.from, to: h.to, name, at: now }); }
       const p = this.through(h, now);
@@ -487,7 +600,7 @@ export class Model {
     const k = tuple(f);
     let s = this.sights.get(k);
     if (s) this.sights.delete(k); // 新しい順に並べ直す
-    else s = { outs: new Map(), ins: new Map(), seen: now };
+    else s = { outs: new Map(), ins: new Map(), seen: now, born: this.sights.has(reverse(f)) ? undefined : now }; // 返事の向きは、新しい接続に数えない
     this.sights.set(k, s);
     (f.dir === "out" ? s.outs : s.ins).set(f.vmid, now);
     s.seen = now;
@@ -513,14 +626,14 @@ export class Model {
       const transit = s.ins.has(f.vmid);
       const next = [...s.ins.keys()].filter(v => v !== f.vmid && this.nodes.has(`g${v}`));
       const pick = next.find(v => s.outs.has(v) !== transit) ?? next[0];
-      to = pick !== undefined ? `g${pick}` : this.peer(f.dst, now);
+      to = pick !== undefined ? `g${pick}` : this.peer(f.dst, now, f);
     } else {
       for (const v of s.outs.keys()) if (v !== f.vmid && this.nodes.has(`g${v}`)) return null;
       from = this.peer(f.src, now);
       if (this.nodes.get(from)?.kind === "guest") return null;
     }
     if (from === to) return null;
-    return { f, from, to, src: this.addr.has(f.src) ? this.peer(f.src, now) : from === me ? "" : from, dst: this.addr.has(f.dst) ? this.peer(f.dst, now) : to === me || this.nodes.get(to)?.kind === "guest" ? "" : to, bps };
+    return { f, from, to, src: this.addr.has(f.src) ? this.peer(f.src, now) : from === me ? "" : from, dst: this.addr.has(f.dst) ? this.peer(f.dst, now, f) : to === me || this.nodes.get(to)?.kind === "guest" ? "" : to, bps };
   }
 
   // ルーター役のゲストに渡された、または、そこから出た他人の通信か
@@ -530,7 +643,7 @@ export class Model {
     const knows = (id: string) => this.nodes.get(id)?.kind === "guest" && this.sure.has(`${id.slice(1)}|${fam}`);
     const s = this.sights.get(tuple(f))!;
     if (knows(h.to) && h.dst !== h.to) { // ルーターに入る側
-      const dst = this.peer(f.dst, now);
+      const dst = this.peer(f.dst, now, f);
       const src = h.src || this.peer(f.src, now);
       if (src === h.to || dst === src) return null;
       const p = this.path(src, h.to, dst, f, h.bps, now);
@@ -541,7 +654,7 @@ export class Model {
     }
     if (knows(h.from) && h.src !== h.from) { // ルーターから出る側
       const src = this.peer(f.src, now);
-      const dst = h.dst || this.peer(f.dst, now);
+      const dst = h.dst || this.peer(f.dst, now, f);
       if (src === h.from || dst === src) return null;
       const same = s.ins.has(Number(h.from.slice(1)));
       // 入る側でも数えた通信は、ここでは足さない
@@ -550,6 +663,22 @@ export class Model {
       return p;
     }
     return null;
+  }
+
+  // はじめて見えた接続なら 1 回だけ数え、始めた側を覚える。返事のほうが先に見えたときは、相手が始めた側
+  private count(to: Service | Path, f: Flow, src: string, dst: string, now: number): void {
+    const s = this.sights.get(tuple(f))!;
+    if (s.born !== now) return;
+    s.born = undefined;
+    to.fresh++; to.init = this.answered(f, src, dst, now) ? dst : src;
+  }
+
+  // f は返事のほうか。行きと帰りが同じ集計に入ると、届いた順では分からない
+  private answered(f: Flow, src: string, dst: string, now: number): boolean {
+    if (f.tcp_flags.synack || f.tcp_flags.syn) return f.tcp_flags.synack > 0;
+    if (this.sights.get(reverse(f))?.seen !== now) return false; // 片方しか見えていないなら、見えたほうが先
+    if (f.sport !== f.dport) return f.sport < f.dport;
+    return dst.startsWith("g") && !src.startsWith("g"); // NTP の 123 どうしなど。ゲストから始めたとみなす（推測）
   }
 
   private mark(p: Path, how: How, now: number): void {
@@ -561,9 +690,10 @@ export class Model {
   private path(src: string, via: string, dst: string, f: Flow, bps: number, now: number): Path {
     const [a, b] = src < dst ? [src, dst] : [dst, src], name = serviceName(f), id = `${a}|${via}|${b}|${name}`;
     let p = this.paths.get(id);
-    if (!p) this.paths.set(id, p = { id, a, via, b, name, ab: 0, ba: 0, seen: now, how: "none", target: targetOf(f), first: now, passed: -Infinity, from: src });
+    if (!p) this.paths.set(id, p = { id, a, via, b, name, ab: 0, ba: 0, seen: now, how: "none", target: targetOf(f), fresh: 0, init: src, first: now, passed: -Infinity, from: src });
     if (src === a) p.ab += bps; else p.ba += bps;
     p.seen = now;
+    this.count(p, f, src, dst, now);
     return p;
   }
 
@@ -626,20 +756,20 @@ export class Model {
     return t;
   }
 
-  private peer(ip: string, now: number): string {
+  private peer(ip: string, now: number, f?: Flow): string {
     const vmid = this.addr.get(ip);
     if (vmid !== undefined) return `g${vmid}`;
     let id = `p${ip}`, kind: Kind, label = ip;
-    if (isCast(ip)) { id = "cast"; kind = "cast"; label = T("一斉送信"); }
+    if (isCast(ip)) { id = castId(this.ports.get(`g${f?.vmid}`)?.find(p => p.nic === f?.nic)?.bridge); kind = "cast"; label = T("一斉送信"); }
     else kind = this.external(ip) ? "wan" : "lan";
     if (this.nodes.has(id)) return id;
-    if (id !== "cast") {
+    if (kind !== "cast") {
       let peers = 0;
       for (const n of this.nodes.values()) if (n.kind === "lan" || n.kind === "wan") peers++;
       if (peers >= MAX_PEERS) { id = "rest"; kind = "rest"; label = T("ほかの相手"); }
     }
     if (!this.nodes.has(id)) {
-      const node: GNode = { id, kind, label, sub: "", bps: 0, seen: now, ip: id === `p${ip}` ? ip : "", geo: "" };
+      const node: GNode = { id, kind, label, sub: id.startsWith("cast:") ? id.slice(5) : "", bps: 0, seen: now, ip: id === `p${ip}` ? ip : "", geo: "" };
       this.nodes.set(id, node);
       this.rename(node);
     }
@@ -732,6 +862,17 @@ export class Model {
     return true;
   }
 
+  private touch(e: Edge, f: Flow): void {
+    const br = this.ports.get(`g${f.vmid}`)?.find(p => p.nic === f.nic)?.bridge ?? "", k = `g${f.vmid}|${br}`;
+    let l = e.nics.get(k);
+    if (!l) e.nics.set(k, l = new Map());
+    l.set(f.nic, (l.get(f.nic) ?? 0) + f.bytes);
+  }
+  // この線が、ゲストのどの NIC を通っているか。同じブリッジに 2 枚あれば、最近多く流れたほう
+  nicOf(e: Edge, guest: string, bridge: string): string | undefined {
+    return [...e.nics.get(`${guest}|${bridge}`) ?? []].reduce<[string, number] | undefined>((a, b) => a && a[1] >= b[1] ? a : b, undefined)?.[0];
+  }
+
   private edge(h: Hop, now: number): void {
     // 「ほかの相手」にまとめた分も落とさないように、丸ではなく IP で判断する
     const guest = (id: string) => this.nodes.get(id)?.kind === "guest";
@@ -744,11 +885,17 @@ export class Model {
     }
     const [a, b] = h.from < h.to ? [h.from, h.to] : [h.to, h.from], id = `${a}|${b}`;
     let e = this.edges.get(id);
-    if (!e) this.edges.set(id, e = { id, a, b, ab: 0, ba: 0, seen: now, services: new Map(), bridges: new Map() });
+    if (!e) this.edges.set(id, e = { id, a, b, ab: 0, ba: 0, seen: now, services: new Map(), bridges: new Map(), over: new Map(), nics: new Map() });
     if (h.from === a) e.ab += h.bps; else e.ba += h.bps;
     e.seen = now;
+    this.touch(e, h.f);
     const br = this.ports.get(`g${h.f.vmid}`)?.find(p => p.nic === h.f.nic)?.bridge;
-    if (br) e.bridges.set(br, now);
+    if (br) {
+      e.bridges.set(br, now);
+      const o = e.over.get(br) ?? { ab: 0, ba: 0 };
+      if (h.from === a) o.ab += h.bps; else o.ba += h.bps;
+      e.over.set(br, o);
+    }
     for (const n of [this.nodes.get(a)!, this.nodes.get(b)!]) { n.bps += h.bps; n.seen = now; }
   }
 
@@ -756,9 +903,32 @@ export class Model {
     const [a, b] = h.from < h.to ? [h.from, h.to] : [h.to, h.from];
     const services = this.edges.get(`${a}|${b}`)!.services, name = serviceName(h.f);
     let s = services.get(name);
-    if (!s) services.set(name, s = { name, ab: 0, ba: 0, seen: now, target: targetOf(h.f) });
+    if (!s) services.set(name, s = { name, ab: 0, ba: 0, seen: now, target: targetOf(h.f), fresh: 0, init: h.from });
     if (h.from === a) s.ab += h.bps; else s.ba += h.bps;
     s.seen = now;
+    this.count(s, h.f, h.from, h.to, now);
+    // ゲストどうしなら、相手の NIC に入るところも見えるはず。見えなければ、間で止まっている
+    if (h.f.dir !== "out" || this.nodes.get(h.to)?.kind !== "guest" || this.truncated) return;
+    const key = tuple(h.f), to = Number(h.to.slice(1));
+    const wait = s.wait ??= new Map(), old = wait.get(h.from);
+    if (this.reached(key, to, now)) wait.set(h.from, null);
+    else if (!old || this.reached(old.key, old.to, old.at)) wait.set(h.from, { to, key, at: now, ask: { from: h.f.src, to: h.f.dst, port: h.f.dport, proto: h.f.proto === 6 ? "tcp" : h.f.proto === 17 ? "udp" : "" } });
+  }
+  private reached(key: string, to: number, at: number): boolean { return (this.sights.get(key)?.ins.get(to) ?? -Infinity) >= at - PASS_WINDOW; }
+
+  // 送り出したのに、相手のゲストに届いていないか。集計の境目で入る側が遅れて見えることがあるので、1 回分は待つ
+  halted(s: Service, now: number): boolean { return !!s.wait?.size && [...s.wait.values()].every(w => w && now - w.at > 2_500 && !this.reached(w.key, w.to, w.at)); }
+  private arrives(s: Service): boolean { return !s.wait?.size || [...s.wait.values()].some(w => !w || this.reached(w.key, w.to, w.at)); }
+  // その線が相手に届いているか。1 つでも届いていれば []、全部が止まっていれば送り出した側、まだ分からなければ undefined。
+  // 通信の内訳は線より先に消えるので、分かった結果は、次のことが分かるまで線に覚えておく
+  stuck(e: Edge, now: number): string[] | undefined {
+    const l = [...e.services.values()];
+    if (l.some(s => this.arrives(s))) e.stuck = [];
+    else if (l.length && l.every(s => this.halted(s, now))) {
+      e.stuck = [...new Set(l.flatMap(s => [...s.wait!.keys()]))];
+      e.asks = new Map(l.flatMap(s => [...s.wait!].flatMap(([id, w]) => w && w.ask.proto ? [[id, w.ask] as [string, Ask]] : [])));
+    }
+    return e.stuck;
   }
 
   // ルーターに入ったのに出ていくのが見えない、または、外に出たのに戻るのが見えない通信か
@@ -814,6 +984,7 @@ export class Model {
     }
     for (const e of [...this.edges.values()]) {
       if (now - e.seen > NODE_TTL) { this.edges.delete(e.id); continue; }
+      this.stuck(e, now); // 画面が隠れていて描いていない間も、消す前に結果を覚える
       for (const s of [...e.services.values()]) if (now - s.seen > SERVICE_TTL) e.services.delete(s.name);
     }
   }

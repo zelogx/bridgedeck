@@ -6,13 +6,19 @@ A live view of the network traffic on Proxmox VE, in your browser. Nothing is in
 
 ![Bridgedeck showing live traffic between guests, bridges and the Internet](assets/bridges.webp)
 
-| Topology | World map |
+| Why a connection fails | World map |
 | --- | --- |
-| ![Topology](assets/topology-en.png) | ![World map](assets/map-en.png) |
+| ![Diagnosis of a failed connection](assets/diagnose-en.png) | ![World map](assets/map-en.png) |
 
 The screenshots on this page use made-up data and show a very busy example. A typical home will rarely look this lively. The map in particular stays almost empty by default, because your router drops connections from the Internet first (to see them, go to [See what arrives from the Internet](#see-what-arrives-from-the-internet-sink)).
 
-- Animated diagrams and a world map of the traffic between guests, the LAN and the Internet
+- An animated drawing of your bridges and VNets, with the kernel router of the host in the middle. It shows the traffic between guests, the LAN and the Internet, and marks where a connection stops. There is a world map, too
+- Diagnosis of failed connections: where each one stopped, what is ruled out, and what may be wrong
+- A read-only **MCP server**, so an AI assistant can look into network problems without root access to your host ([how to connect](#when-something-does-not-connect))
+- A live log with a line for each new connection, newest at the top. Filter it by protocol or peer, like `tail -f` piped to `grep` (up to 3,000 lines since you opened the page; kept only in the browser and gone after a reload)
+- Pause: hold the traffic of that moment, so that peers no longer come and go while you look (the animation goes on). Data is still received in the background, and the log catches up when you resume (about the last 10 minutes)
+- A log of detections: zero windows, failed connections and their recovery, gateways that do not answer, port scans, and SYN packets from masscan, ZMap and Mirai-like malware, each with time and peer. It keeps running while no browser is open, and you filter it the same way
+- For VMs and containers with two or more NICs, choose which NIC's bridge they are drawn on
 - CPU usage of each guest (the size of its circle), and how much it has to wait for CPU, disk or memory (PSI, the color). The same for the whole host, with a hint whether to suspect the guest's limits or the host
 - TCP ZeroWindow, sent when a receiver cannot keep up, shown on the line between the two
 - Listening TCP ports of each guest, learned from real SYN-ACKs without scanning
@@ -21,7 +27,7 @@ The screenshots on this page use made-up data and show a very busy example. A ty
 - Packet capture of the traffic you pick, with the results explained in plain language
 - Temporary blocking of peers you pick (off by default)
 
-> This is an early version (0.2).
+> This is an early version (0.3).
 
 Bridgedeck is most interesting on a host where several VMs and containers are already running. On a fresh Proxmox VE with little traffic, there is not much to see.
 
@@ -33,7 +39,7 @@ Bridgedeck is most interesting on a host where several VMs and containers are al
 ## What it does to your host
 
 - **It only watches.** Small eBPF programs on the host side of each guest's NIC count packets and pass them on. Network, firewall and guest settings of PVE are not changed. There are two exceptions: blocking, which is off until you turn it on, and the sink container, which is created only when you run `bridgedeck sink create`
-- **It is light.** The services used less than 0.1% of one CPU core, even while a VM and a container exchanged about 65 Gbps, and about 30 to 50 MB of memory in total. The eBPF programs add a little work for each packet: in that test, the top speed from the VM to the container was about 10% lower (64 instead of 70 Gbps), and in the other direction there was no clear difference. Very many small packets per second have not been measured yet
+- **It is light.** The services used less than 0.1% of one CPU core, even while a VM and a container exchanged about 65 Gbps, and about 30 to 50 MB of memory in total. The eBPF programs add a little work for each packet: in that test, the top speed from the VM to the container was about 10% lower (64 instead of 70 Gbps), and in the other direction there was no clear difference. When sending as many small packets as possible (UDP, 64 bytes of data), the rate dropped by a little over 20%, from 1.17 to 0.89 million packets per second. That is about 0.3 microseconds more per packet
 - **It spares your disk.** Live data stays in memory. Only small summaries (once an hour) and the captures you take are written to disk. See [Records it keeps](#records-it-keeps) for what they contain
 - **If it stops, your traffic does not.** Guests keep communicating, and everything that was blocked passes again
 
@@ -73,6 +79,15 @@ Add the line shown at the end of `setup` to the **hosts file of the PC with your
 - Windows: `C:\Windows\System32\drivers\etc\hosts` (open it as administrator)
 - macOS and Linux: `/etc/hosts`
 
+If the PVE firewall is enabled and no rule opens this port yet, `setup` also shows the command to allow it. Bridgedeck never adds the rule itself. Set `--source` to the network of the PC with your browser.
+
+```bash
+pvesh create /nodes/<node>/firewall/rules --type in --action ACCEPT --proto tcp \
+  --dport 8787 --source 192.0.2.0/24 --enable 1 --comment Bridgedeck
+```
+
+`bridgedeck uninstall` does not remove this rule, so delete it yourself.
+
 Open `https://bridgedeck-<node>.internal:8787/` and log in with your PVE account. You can choose another name with `bridgedeck setup --name`.
 
 The certificate is signed by the CA of your PVE. On a PC that does not trust this CA, you will see the same kind of warning as for the PVE web interface.
@@ -105,6 +120,8 @@ Then open `https://localhost:8787/`.
 pveum user modify <user> --append --groups bridgedeck-capture
 ```
 
+Even root cannot capture until it is in this group. Uninstalling removes the group, so add the users again after a reinstall.
+
 ## Language
 
 The page follows your browser's language (English or Japanese). You can change it on the login page and in the settings (the gear at the top right). Commands follow your locale or the language of your PVE datacenter; `bridgedeck --lang en status` sets it explicitly. Logs are in English.
@@ -128,8 +145,9 @@ They stay in `/var/lib/bridgedeck-web` on this host. Nothing is sent out.
 | Number of inbound connections from the Internet, with peer IPs and ports | Hourly numbers: 8 weeks. Peers: up to 20,000 |
 | Listening ports of each guest | 30 days after they were last used |
 | Traffic and CPU time of each guest (hourly totals, without peers) | 4 weeks |
+| Detections, with the IPs and ports involved | 30 days, up to 500 for each group of kinds |
 
-The traffic and CPU totals are not shown yet. They are recorded in advance, so that the next version can show whether a guest is busier than usual. To stop keeping the last two, add `-history=false` to `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf` and run `systemctl restart bridgedeck`. What was recorded until then is in `/var/lib/bridgedeck-web/guests.json.gz`, which you can delete.
+The traffic and CPU totals are not shown yet. They are recorded in advance, so that the next version can show whether a guest is busier than usual. To stop keeping the last three, add `-history=false` to `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf` and run `systemctl restart bridgedeck`. What was recorded until then is in `guests.json.gz` and `events.json.gz` in `/var/lib/bridgedeck-web`, which you can delete.
 
 ## See what arrives from the Internet (sink)
 
@@ -155,6 +173,68 @@ bridgedeck sink remove                       # after turning off the DMZ in your
 - We recommend kernel 7.0.14-25 or later on your PVE (check with `uname -r`; a reboot is needed after the update). Bridgedeck also works with older kernels, but they have a flaw that can be attacked with SYN packets carrying IP options (CVE-2026-98432). The sink drops TCP packets with IP options, but this protects only the sink. Other containers, such as your public servers, use the kernel of the host and are affected. For VMs, what matters is the kernel inside the VM
 - This adds one container to your PVE. `bridgedeck uninstall` removes it as well
 
+## When something does not connect
+
+Open "Failed connections" on the page and press "Diagnose". It shows where each connection stopped and what may be wrong.
+
+- **Ask an AI, with no setup**: press "Copy text for the AI" and paste it into the AI you already use, such as ChatGPT or Claude
+- **Connect the Claude app, once**: press "Make a connection file", double-click the downloaded file and press "Install". From then on, just ask in a chat, and Claude reads the diagnosis by itself
+
+Anyone who can log in can make files for themselves (up to 5; people who may capture can remove those of others). The file contains a secret: anyone who has it can view the diagnosis (but cannot change settings or capture). Do not share it, and delete it after installing. You can remove a connection on the same page at any time. It also stops working after 90 days without use, or when the person who made it may no longer view all VMs in PVE.
+
+### See what the AI is looking at
+
+When a connected AI is working, "What the AI is looking at" opens below the drawing. It lists what the AI read and when, how many connections failed, and what was fixed. The drawing also shows where connections stop and lights up the ones that were fixed. It folds after one minute without a request.
+
+It shows only what the AI read from Bridgedeck. Your chat, and what the AI does on other pages, do not reach Bridgedeck. Nothing appears if you only paste the copied text. You see your own connections; people who may capture see all of them. The last 50 requests are kept in memory only. The journal of the host records which tool was called and the counts.
+
+### Let the AI operate the admin page of your router, too
+
+If the cause is a setting of OPNsense or similar, choose "Also let the AI operate the admin page". You need an AI that can use a browser, such as Claude in Chrome.
+
+1. Choose the device. If your PC cannot open it directly, run the line shown on the page in a terminal on your PC and keep it open (you need SSH access to the PVE host as root)
+2. In the browser that the AI uses, open the URL shown on the page and **log in yourself**
+3. Press "Copy text for the AI" and paste it into the AI
+
+The line runs `bridgedeck tunnel <VM or CT number> [port]`. It reaches the admin page from the PVE host if the host is on the same network as the device, or else through a running container on that network. It changes no PVE setting, listens only inside the host (127.0.0.1), and ends with Ctrl+C. While it is open, anyone who is logged in to the host can use it.
+
+The text tells the AI to use only that URL, to ask before each change, and not to touch interface assignments, IP addresses, users, factory reset and so on. This is a **request**, not a technical limit. Take a snapshot of the VM or a backup of its configuration first.
+
+### On the command line
+
+Run this on the PVE host as root:
+
+```bash
+bridgedeck diagnose
+```
+
+It lists the TCP connections that failed, how far each of them got (for example, "it went into guest 110 and did not come out"), and which guests are losing packets because they cannot keep up. It only reads, and it does not claim to know what it cannot see. How it counts, and how to read each answer, is in [COUNTING.md](COUNTING.md) (on the host: `bridgedeck explain`).
+
+### Let other AI assistants (such as Claude Code) use it, without giving them root
+
+An assistant with a root shell can also delete your VMs. Instead, give it a key that can only start the read-only MCP server of Bridgedeck. It has four tools (`diagnose`, `network`, `firewall`, `explain`) and none that changes anything.
+
+1. On the PC with the assistant, create a key just for this: `ssh-keygen -t ed25519 -f ~/.ssh/bridgedeck_ai`
+2. On the PVE host, add one line to `/root/.ssh/authorized_keys`, with the public key at the end:
+
+   ```
+   restrict,command="/usr/bin/bridgedeck mcp" ssh-ed25519 AAAA... bridgedeck-ai
+   ```
+
+3. Register the server in the assistant. For Claude Code: `claude mcp add bridgedeck -- ssh -F none -T -o IdentityFile=~/.ssh/bridgedeck_ai -o IdentitiesOnly=yes root@<your PVE> bridgedeck mcp`
+
+   Do not use `-i`. If the key file is not found, ssh logs in with your usual key and hands a root connection to the assistant. Written as above, it just fails
+
+Whatever is sent with this key, SSH runs only that one command, and the command gives up its root rights before it reads anything from the assistant. In a cluster, PVE shares `authorized_keys` between all nodes, so the line exists on every node, with the same limits. `bridgedeck uninstall` does not remove the line; delete it yourself.
+
+The answers contain IP addresses and VMIDs of your network. They are sent to the provider of the assistant you use. Names of guests are not included.
+
+If the assistant already has a shell on the host, put this in its instructions (for example `AGENTS.md`), because one that does not know Bridgedeck will probably start with tcpdump:
+
+```
+For network problems of VMs and containers on this Proxmox VE host, run `bridgedeck diagnose --json` (as root) before tcpdump. `bridgedeck explain` says how to read it.
+```
+
 ## Everyday commands
 
 ```bash
@@ -171,7 +251,7 @@ bridgedeck uninstall            # remove everything
 - Runs on a single node. Connections that existed before Bridgedeck started may be missing their path through a router
 - **What the PVE firewall drops before it reaches the guest is not shown.** Bridgedeck counts at the guest's NIC, behind the firewall
 - Only IPv4 TCP connections can be blocked. When the PVE firewall is active for the guest, "Send RST" looks like no reply to the peer, because the PVE firewall drops the RST. The same happens to the guest's own RST
-- Tested with Linux bridges (with and without the PVE firewall, VLAN tags, VLAN-aware bridges, 32 NICs) and with Open vSwitch (containers, with and without the PVE firewall, VLAN tags). SDN VNets have not been tested yet
+- Tested with Linux bridges (with and without the PVE firewall, VLAN tags, VLAN-aware bridges, 32 NICs) and with Open vSwitch (containers, with and without the PVE firewall, VLAN tags), and SDN VNets (VXLAN) on one node. Traffic between nodes and EVPN have not been tested yet
 - NICs whose packets do not pass a tap or veth on the host (PCI passthrough, SR-IOV, DPDK vhost-user) are not visible
 
 ## License

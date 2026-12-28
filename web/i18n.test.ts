@@ -48,7 +48,7 @@ function strings(s: string, go = false): Found[] {
 
 const sources = readdirSync("web").filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts") && !["en.ts", "ja-server.ts", "i18n.ts", "world.ts"].includes(f));
 const html = readFileSync("cmd/bridgedeck-web/static/index.html", "utf8").replace(/<!--.*?-->/gs, "").replace(/<select class="lang".*?<\/select>/g, "");
-const inHTML = [...html.matchAll(/>([^<]+)</g), ...html.matchAll(/aria-label="([^"]+)"/g)].map(m => m[1].trim()).filter(x => JP.test(x));
+const inHTML = [...html.matchAll(/>([^<]+)</g), ...html.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"/g)].map(m => m[1].trim()).filter(x => JP.test(x));
 
 test("画面の日本語は、すべて T で包まれ、英訳がある。使われていない訳はない", () => {
   const used = new Set(inHTML);
@@ -73,7 +73,8 @@ test("英訳には日本語が残らず、入れる値がそろっている", ()
 
 test("サーバーの文は英語で、日本語の表はその文と一致している", () => {
   const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(`${d}/${e.name}`) : e.name.endsWith(".go") && !e.name.endsWith("_test.go") ? [`${d}/${e.name}`] : []);
-  const all = [...walk("cmd"), ...walk("internal")].flatMap(f => strings(readFileSync(f, "utf8"), true).map(x => ({ f, s: x.key })));
+  // diagnose/text.go は端末に出す文で、画面を通らない。日英を並べて書き、Go のテストで両方を確かめる
+  const all = [...walk("cmd"), ...walk("internal")].filter(f => f !== "internal/diagnose/text.go").flatMap(f => strings(readFileSync(f, "utf8"), true).map(x => ({ f, s: x.key })));
   const jp = all.filter(x => JP.test(x.s) && !/IP アドレスでは|この PC の hosts|」を足して/.test(x.s)); // IP で開いた人には、両方の言葉で出す
   assert.deepEqual(jp, []);
   const set = new Set(all.map(x => x.s));
