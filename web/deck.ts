@@ -16,6 +16,15 @@ const EDGE = 16, TOP = 62, GAP = 14, PORCH = 54, HEAD = 34, AISLE = 104, STEP = 
 export const footId = (guest: string, bridge: string): string => `${guest}@${bridge}`;
 
 // 2 本足のゲストの本体を、n 番目（0 から）の NIC のブリッジに置く。そこまで足がなければ、最後の NIC の側
+// 2 つのゲストの間の線が、どのブリッジを出て、どのブリッジに入るか。a と b はそれぞれのつなぎ先、used は通ったブリッジ → 最後に見た時刻。
+// 同じブリッジの中なら undefined。届いていない側など、通った所がまだ分からなければ、ホストの足（leg）のある最初のもの
+export function between(a: string[], b: string[], used: Map<string, number>, leg: (id: string) => boolean): [string, string] | undefined {
+  const last = (on: string[]) => on.reduce<string | undefined>((x, y) => used.has(y) && (x === undefined || used.get(y)! > used.get(x)!) ? y : x, undefined), p = last(a), q = last(b);
+  if (p !== undefined && p === q || p !== undefined && q === undefined && b.includes(p) || p === undefined && a.some(x => b.includes(x))) return;
+  const from = p ?? a.find(leg), to = q ?? b.find(leg);
+  return from && to && from !== to ? [from, to] : undefined;
+}
+
 export function seat(on: string[], n: number): string[] {
   const i = Math.min(n, on.length - 1);
   return i > 0 ? [on[i], ...on.filter((_, k) => k !== i)] : on;

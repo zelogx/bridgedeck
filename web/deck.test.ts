@@ -2,7 +2,7 @@
 // © 2026 Zelogx
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arrange, clearest, Deck, footId, Net, seat, Track } from "./deck";
+import { arrange, between, clearest, Deck, footId, Net, seat, Track } from "./deck";
 
 const vnet = (i: number): Net => ({ id: `vnetpj0${i}`, nic: false, leg: { ip: `172.16.${i}.254`, gw: true } });
 const vmbr0: Net = { id: "vmbr0", nic: true, leg: { ip: "192.168.1.10", gw: false } }, vmbr9: Net = { id: "vmbr9", nic: true };
@@ -59,6 +59,16 @@ test("ブリッジの図: 丸が一直線に並ばない", () => {
   const many = arrange(828, 950, [vmbr0, ...[1, 2, 3, 4, 5, 6, 7, 8].map(vnet)], Array.from({ length: 9 }, (_, i) => guest(i, i < 5 ? "vmbr0" : "vnetpj01")), new Map([["vnetpj01", ["cast:vnetpj01"]]]));
   assert.deepEqual(many.spots, arrange(828, 950, [vmbr0, ...[1, 2, 3, 4, 5, 6, 7, 8].map(vnet)], Array.from({ length: 9 }, (_, i) => guest(i, i < 5 ? "vmbr0" : "vnetpj01")), new Map([["vnetpj01", ["cast:vnetpj01"]]])).spots); // 毎回同じ
   const d = new Map(many.decks.map(x => [x.id, x])); for (const [id, s] of many.spots) { const b = d.get(Number(id.slice(1)) < 5 ? "vmbr0" : "vnetpj01")!; assert.ok(s.y > b.y + 30 && s.y < b.y + b.h - 10, id); }
+});
+
+test("ゲストどうしの線は、最初の NIC ではなく、実際に通ったブリッジから出す", () => {
+  const leg = (id: string) => id !== "vmbr9", vpn = ["vmbr0", "vpndmz"], used = (...l: string[]) => new Map(l.map(x => [x, 1]));
+  assert.deepEqual(between(vpn, ["vnet1"], used("vpndmz", "vnet1"), leg), ["vpndmz", "vnet1"]);
+  assert.deepEqual(between(["vnet1"], vpn, used("vpndmz", "vnet1"), leg), ["vnet1", "vpndmz"]);
+  assert.deepEqual(between(vpn, ["vnet1"], used("vpndmz"), leg), ["vpndmz", "vnet1"]); // 相手に届いていない
+  assert.deepEqual(between(vpn, ["vmbr0", "vnet1"], used("vpndmz", "vnet1"), leg), ["vpndmz", "vnet1"]); // 同じブリッジにもいるが、そこは通っていない
+  assert.equal(between(vpn, ["vmbr0"], used("vmbr0"), leg), undefined); assert.equal(between(["vmbr0"], vpn, used(), leg), undefined);
+  assert.deepEqual(between(["vmbr9", "vmbr0"], ["vnet1"], used(), leg), ["vmbr0", "vnet1"]); // まだ何も分からない
 });
 
 test("ブリッジの図: 2 本足のゲストは、2 つ目のブリッジの枠に足を出す", () => {

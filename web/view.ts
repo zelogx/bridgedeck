@@ -7,7 +7,7 @@ import { T } from "./i18n";
 import { hide, on as demo } from "./demo";
 import { FIX_FOR, Marks } from "./aicalls";
 import { WorldMap } from "./map";
-import { arrange, Box, clearest, Deck, footId, Net, Plan, Point, seat, Track } from "./deck";
+import { arrange, between, Box, clearest, Deck, footId, Net, Plan, Point, seat, Track } from "./deck";
 import { whyStopped, type Stop } from "./stops";
 import { Ask, castId, Edge, Exit, GNode, Kind, Loop, Model, Port, Suspect, Zero, ZERO_TTL } from "./model";
 
@@ -498,9 +498,8 @@ export class View {
     const { nodes, ports } = this.model, deck = (id?: string) => this.decks.find(d => d.id === id), kind = (id: string) => nodes.get(id)?.kind;
     const cross = (a?: Deck, b?: Deck): Point[] | undefined => { const p = a && this.hub(a), q = b && this.hub(b); return p && q && a !== b ? [a!.leg!, p, q, b!.leg!] : undefined; };
     if (kind(e.a) === "guest" && kind(e.b) === "guest") {
-      const on = (id: string) => (ports.get(id) ?? []).map(p => p.bridge ?? ""), a = on(from), b = on(from === e.a ? e.b : e.a);
-      if (a.some(x => b.includes(x))) return [];
-      return cross(a.map(deck).find(d => d?.leg), b.map(deck).find(d => d?.leg)) ?? [];
+      const on = (id: string) => (ports.get(id) ?? []).map(p => p.bridge ?? ""), l = between(on(from), on(from === e.a ? e.b : e.a), e.bridges, id => !!deck(id)?.leg);
+      return l && cross(deck(l[0]), deck(l[1])) || [];
     }
     const peer = kind(e.a) === "guest" ? e.b : e.a, out = this.outside(br, e), sign = this.signs.get(out);
     if (kind(peer) === "cast") return [];
