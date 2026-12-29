@@ -14,7 +14,7 @@ See your Proxmox VE network as a live, animated map in your browser: bridges, VN
 | --- | --- |
 | ![Diagnosis of a failed connection](assets/diagnose-en.png) | ![World map](assets/map-en.png) |
 
-The screenshots on this page use made-up data and show a very busy example. A typical home will rarely look this lively. The map in particular stays almost empty by default, because your router drops connections from the Internet first (to see them, go to [See what arrives from the Internet](#see-what-arrives-from-the-internet-sink)).
+The screenshots on this page use made-up data. How lively yours looks depends on your guests and how much they talk. The map stays almost empty by default, because your router drops connections from the Internet first (to see them, go to [See what arrives from the Internet](#see-what-arrives-from-the-internet-sink)).
 
 - An animated drawing of your bridges and VNets, with the kernel router of the host in the middle. It shows the traffic between guests, the LAN and the Internet, and marks where a connection stops. There is a world map, too
 - Diagnosis of failed connections: where each one stopped, what is ruled out, and what may be wrong
