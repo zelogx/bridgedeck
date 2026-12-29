@@ -18,7 +18,7 @@ The screenshots on this page use made-up data. How lively yours looks depends on
 
 - An animated drawing of your bridges and VNets, with the kernel router of the host in the middle. It shows the traffic between guests, the LAN and the Internet, and marks where a connection stops. There is a world map, too
 - Diagnosis of failed connections: where each one stopped, what is ruled out, and what may be wrong
-- A read-only **MCP server**, so an AI assistant can look into network problems without root access to your host ([how to connect](#when-something-does-not-connect))
+- A read-only **MCP server**, so an AI assistant can look into network problems without root access to your host ([how to connect](#when-something-does-not-connect), [AI and security](#ai-and-security))
 - A live log with a line for each new connection, newest at the top. Filter it by protocol or peer, like `tail -f` piped to `grep` (up to 3,000 lines since you opened the page; kept only in the browser and gone after a reload)
 - Pause: hold the traffic of that moment, so that peers no longer come and go while you look (the animation goes on). Data is still received in the background, and the log catches up when you resume (about the last 10 minutes)
 - A log of detections: zero windows, failed connections and their recovery, gateways that do not answer, port scans, and SYN packets from masscan, ZMap and Mirai-like malware, each with time and peer. It keeps running while no browser is open, and you filter it the same way
@@ -143,7 +143,7 @@ Countries and operators are looked up in local data (DB-IP Lite), so no peer IP 
 
 ## Records it keeps
 
-They stay in `/var/lib/bridgedeck-web` on this host. Nothing is sent out.
+They stay in `/var/lib/bridgedeck-web` on this host. Bridgedeck does not send them anywhere. What it asks external servers is in [External queries](#external-queries), and what an AI you connect can read is in [AI and security](#ai-and-security).
 
 | Record | Kept for |
 | --- | --- |
@@ -232,13 +232,30 @@ An assistant with a root shell can also delete your VMs. Instead, give it a key 
 
 Whatever is sent with this key, SSH runs only that one command, and the command gives up its root rights before it reads anything from the assistant. In a cluster, PVE shares `authorized_keys` between all nodes, so the line exists on every node, with the same limits. `bridgedeck uninstall` does not remove the line; delete it yourself.
 
-The answers contain IP addresses and VMIDs of your network. They are sent to the provider of the assistant you use. Names of guests are not included.
+The answers are sent to the provider of the assistant you use. What they contain is in [AI and security](#ai-and-security).
 
 If the assistant already has a shell on the host, put this in its instructions (for example `AGENTS.md`), because one that does not know Bridgedeck will probably start with tcpdump:
 
 ```
 For network problems of VMs and containers on this Proxmox VE host, run `bridgedeck diagnose --json` (as root) before tcpdump. `bridgedeck explain` says how to read it.
 ```
+
+## AI and security
+
+The MCP server exists so that you do not have to give an AI root on your host. It is optional: everything else in Bridgedeck works without an AI, and no AI is included.
+
+| Question | Answer |
+| --- | --- |
+| Can the AI change or delete anything? | Not through Bridgedeck. It is built so that nothing can be changed or deleted through it: the four tools only read. There is also no tool that runs a command, captures packets or blocks a peer |
+| Does the MCP server run as root? | No. Over SSH, it gives up all privileges before it reads any input, and it refuses to start as root. With a connection file, the web service answers, which does not run as root either |
+| What is sent to the provider of the AI? | What the tools answer: IP addresses, ports, VMIDs, names of bridges and SDN zones, routes of the host, and firewall rules. Only when a tool is called. Names of guests, DNS names and packet contents are not included |
+| Can someone hide instructions for the AI in that data (prompt injection)? | Text that outsiders or guests can choose freely, such as DNS names and guest names, is left out. So are the comments of firewall rules. This lowers the risk. It does not remove it, so check what an AI proposes |
+| What if a connection file leaks? | Its holder can read what the tools answer, and nothing more. Remove the connection on the page, and it stops working |
+| Can I see what the AI did? | Each time it reads your network, the call is recorded in the journal of the host and shown on the page |
+
+**Bridgedeck limits only what goes through Bridgedeck.** If you also let the AI use a browser, a shell or other tools, it can do whatever those allow. In the [video](https://youtu.be/7QA3JJRnLBY), the AI changed a route in OPNsense through a browser where a person had logged in, not through Bridgedeck.
+
+If you find a way to change something through the MCP server, please report it as described in [SECURITY.md](SECURITY.md).
 
 ## Everyday commands
 
