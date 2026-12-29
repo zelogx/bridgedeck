@@ -139,7 +139,7 @@ By default, Bridgedeck asks external servers for the following. Use `bridgedeck 
 
 - Your own public IP (Cloudflare)
 - Your Internet connection type (STUN servers of Cloudflare and Google)
-- Names of peers, by reverse DNS lookup (the DNS server this host uses)
+- Names of peers, by reverse DNS lookup (the DNS server this host uses). That server sees the IP addresses of the peers, including those on your LAN
 
 Countries and operators are looked up in local data (DB-IP Lite), so no peer IP is sent out for that. `setup` asks before downloading the data.
 
@@ -177,7 +177,7 @@ bridgedeck sink remove                       # after turning off the DMZ in your
   | DS-Lite, CGNAT | Nothing | 0 |
 
   Measured for about two days in December 2026 on the PPPoE line of one home in Japan. The MAP-E number is calculated from the part of those records that hit the assigned ports. It varies with your line and over time
-- We recommend kernel 7.0.14-25 or later on your PVE (check with `uname -r`; a reboot is needed after the update). Bridgedeck also works with older kernels, but they have a flaw that can be attacked with SYN packets carrying IP options (CVE-2026-98432). The sink drops TCP packets with IP options, but this protects only the sink. Other containers, such as your public servers, use the kernel of the host and are affected. For VMs, what matters is the kernel inside the VM
+- Update the kernel of your PVE to 7.0.14-25 or later first (check with `uname -r`; a reboot is needed after the update). Older kernels have a flaw that can be attacked with SYN packets carrying IP options (CVE-2026-98432). **This is a flaw in the Linux kernel, not in Bridgedeck.** A host with an older kernel has it whether Bridgedeck is installed or not. We mention it here because the sink receives connections from the Internet. The sink itself drops TCP packets with IP options
 - This adds one container to your PVE. `bridgedeck uninstall` removes it as well
 
 ## When something does not connect

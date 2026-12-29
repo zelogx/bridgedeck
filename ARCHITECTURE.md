@@ -88,6 +88,7 @@ In the other direction, `collector` accepts only four fixed requests: turn DNS n
 
 - You log in with the same account as the PVE web interface: Linux PAM (`root@pam`), the PVE authentication server (`user@pve`), or another realm that uses a password. One-time codes (TOTP) and recovery keys work too. Realms that log in through another site (OpenID Connect) and security keys (WebAuthn) are not supported
 - Bridgedeck has no user list of its own. `web` passes the password to the PVE API, which decides. It does not store the password, and it throws away the ticket PVE returns
+- Failed logins are limited: 10 from one IP address and 20 for one user within 10 minutes. After that, logins are refused until the time has passed
 - The session cookie cannot be read by scripts and is not sent from other sites. A session ends after 1 hour without use, or after 12 hours
 - Your permissions are checked against PVE again every 30 seconds. Seeing the page needs permission to view everything in PVE. Capturing and blocking each need membership in a PVE group, and nobody is in them at first
 - To read the settings, `web` uses its own API token with the `PVEAuditor` role (read-only)
@@ -107,19 +108,28 @@ Please keep the page reachable only from your management network or a VPN. If yo
 
 ## Where to look in the source
 
-| Path | Contents |
+The links go straight to files. Some AI tools can read files on GitHub but not folder pages, so start here if you ask one to check the code.
+
+| Question | Files |
 | --- | --- |
-| [`bpf`](bpf) | eBPF programs (C) |
-| [`cmd`](cmd) | One directory per process (Go) |
-| [`internal/flow`](internal/flow), [`internal/nic`](internal/nic) | Attaching to NICs and reading the counters |
-| [`internal/auth`](internal/auth) | Login, permissions and the PVE API |
-| [`internal/diagnose`](internal/diagnose) | Where a connection stopped |
-| [`internal/schema`](internal/schema) | The data format between processes and the browser |
-| [`web`](web) | The page (TypeScript) |
-| [`packaging`](packaging) | The deb, the systemd units and the `bridgedeck` command |
+| What does it send outside? | [`exits.go`](internal/exits/exits.go) (public IP), [`line.go`](internal/line/line.go) (STUN), [`names.go`](internal/names/names.go) (reverse DNS), [`packaging/bridgedeck`](packaging/bridgedeck) (country data, during `setup`) |
+| What does it do in the kernel? | [`flows.bpf.c`](bpf/flows.bpf.c), [`dns.bpf.c`](bpf/dns.bpf.c), [`block.bpf.c`](bpf/block.bpf.c), [`parse.h`](bpf/parse.h) |
+| How does it attach, and what does it read? | [`collector/main.go`](cmd/bridgedeck-collector/main.go), [`flow.go`](internal/flow/flow.go) |
+| What can be asked of the privileged part? | [`feed.go`](internal/feed/feed.go) |
+| How are logins and permissions checked? | [`auth.go`](internal/auth/auth.go), [`pve.go`](internal/auth/pve.go) |
+| What does the web server offer? | [`web/main.go`](cmd/bridgedeck-web/main.go) |
+| When is packet content read? | [`capture/main.go`](cmd/bridgedeck-capture/main.go), [`captures.go`](cmd/bridgedeck-web/captures.go), [`dnsnames.go`](internal/dnsnames/dnsnames.go) |
+| How does blocking work? | [`block/main.go`](cmd/bridgedeck-block/main.go), [`engine.go`](internal/block/engine.go) |
+| What can an AI assistant see? | [`mcp/main.go`](cmd/bridgedeck-mcp/main.go), [`mcp.go`](internal/mcp/mcp.go), [`connect.go`](internal/connect/connect.go) |
+| What is installed and removed? | [`packaging/bridgedeck`](packaging/bridgedeck), [`cleanup.sh`](packaging/cleanup.sh), [`auth-setup.sh`](deploy/auth-setup.sh), [`build-deb.sh`](packaging/build-deb.sh) |
+| What are the services allowed to do? | [`collector`](packaging/units/bridgedeck-collector.service), [`web`](packaging/units/bridgedeck-web.service), [`capture`](packaging/units/bridgedeck-capture.service), [`block`](packaging/units/bridgedeck-block.service) |
 
 `bridgedeck-line` in `cmd` is a tool for checking your Internet connection type by hand. Nothing starts it for you. Only if you run it with `-probe`, a Zelogx server connects back to three ports on your public IP to see whether inbound connections arrive.
 
-## How it is developed
+## How it is made and checked
 
-The code is written by Claude Code, an AI coding tool, under the direction of one person. That person decides what to build, tests it on real hosts and looks into how it works, but does not review the code line by line. Automated tests run on every push, together with a check for known vulnerabilities in the libraries it uses. Please take this into account when you decide where to install it.
+The code is written by Claude Code, an AI coding tool. A person decides what to build and tries it on real Proxmox VE hosts. We check the results rather than read every line of the code:
+
+- The numbers are compared with tcpdump on the same traffic
+- Every change to the code runs the automated tests and a check for known vulnerabilities in the libraries
+- Permissions are split into small parts, so that a mistake in one has less effect on the rest

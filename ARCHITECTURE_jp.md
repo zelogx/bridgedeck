@@ -86,6 +86,7 @@ root で動くものは、2 つあります。
 
 - PVE の画面と同じアカウントでログインします。Linux PAM（`root@pam`）、PVE の認証（`user@pve`）、そのほかパスワードを使うレルムです。ワンタイムコード（TOTP）と回復キーも使えます。別のサイトでログインするレルム（OpenID Connect）と、セキュリティキー（WebAuthn）には対応していません
 - Bridgedeck 独自のユーザーはありません。`web` がパスワードを PVE の API に渡し、判断するのは PVE です。パスワードは保存せず、PVE が返すチケットも捨てます
+- ログインの失敗には上限があります。10 分間に、1 つの IP アドレスから 10 回、1 人のユーザーで 20 回までです。超えると、時間がたつまでログインを断ります
 - セッションの Cookie は、スクリプトから読めず、ほかのサイトからは送られません。1 時間使わないか、12 時間たつと終わります
 - 権限は、30 秒ごとに PVE に確かめ直します。画面を見るには、PVE のすべてを見られる権限が要ります。キャプチャとブロックには、それぞれ PVE のグループに入る必要があり、最初はだれも入っていません
 - 設定を読むために、`web` は専用の API トークンを使います。ロールは `PVEAuditor`（見るだけ）です
@@ -105,19 +106,28 @@ root で動くものは、2 つあります。
 
 ## ソースのどこを見るか
 
-| 場所 | 中身 |
+リンクは、ファイルに直接つながっています。AI の道具には、GitHub のファイルは読めても、フォルダのページは読めないものがあります。AI にコードを確かめてもらうときは、ここから始めてください。
+
+| 知りたいこと | ファイル |
 | --- | --- |
-| [`bpf`](bpf) | eBPF のプログラム（C） |
-| [`cmd`](cmd) | プロセスごとに 1 つのディレクトリ（Go） |
-| [`internal/flow`](internal/flow)、[`internal/nic`](internal/nic) | NIC への取り付けと、数の読み出し |
-| [`internal/auth`](internal/auth) | ログイン、権限、PVE の API |
-| [`internal/diagnose`](internal/diagnose) | 接続がどこで止まったか |
-| [`internal/schema`](internal/schema) | プロセスの間と、ブラウザに渡すデータの形式 |
-| [`web`](web) | 画面（TypeScript） |
-| [`packaging`](packaging) | deb、systemd の設定、`bridgedeck` コマンド |
+| 外に何を送るか | [`exits.go`](internal/exits/exits.go)（パブリック IP）、[`line.go`](internal/line/line.go)（STUN）、[`names.go`](internal/names/names.go)（逆引き）、[`packaging/bridgedeck`](packaging/bridgedeck)（国のデータ。`setup` のとき） |
+| カーネルの中で何をするか | [`flows.bpf.c`](bpf/flows.bpf.c)、[`dns.bpf.c`](bpf/dns.bpf.c)、[`block.bpf.c`](bpf/block.bpf.c)、[`parse.h`](bpf/parse.h) |
+| どう取り付けて、何を読むか | [`collector/main.go`](cmd/bridgedeck-collector/main.go)、[`flow.go`](internal/flow/flow.go) |
+| 特権のある部分に、何を頼めるか | [`feed.go`](internal/feed/feed.go) |
+| ログインと権限をどう確かめるか | [`auth.go`](internal/auth/auth.go)、[`pve.go`](internal/auth/pve.go) |
+| web サーバーに何があるか | [`web/main.go`](cmd/bridgedeck-web/main.go) |
+| パケットの中身をいつ読むか | [`capture/main.go`](cmd/bridgedeck-capture/main.go)、[`captures.go`](cmd/bridgedeck-web/captures.go)、[`dnsnames.go`](internal/dnsnames/dnsnames.go) |
+| ブロックの仕組み | [`block/main.go`](cmd/bridgedeck-block/main.go)、[`engine.go`](internal/block/engine.go) |
+| AI に何が見えるか | [`mcp/main.go`](cmd/bridgedeck-mcp/main.go)、[`mcp.go`](internal/mcp/mcp.go)、[`connect.go`](internal/connect/connect.go) |
+| 何を入れて、何を消すか | [`packaging/bridgedeck`](packaging/bridgedeck)、[`cleanup.sh`](packaging/cleanup.sh)、[`auth-setup.sh`](deploy/auth-setup.sh)、[`build-deb.sh`](packaging/build-deb.sh) |
+| サービスに何が許されているか | [`collector`](packaging/units/bridgedeck-collector.service)、[`web`](packaging/units/bridgedeck-web.service)、[`capture`](packaging/units/bridgedeck-capture.service)、[`block`](packaging/units/bridgedeck-block.service) |
 
 `cmd` の `bridgedeck-line` は、回線の種類を手で調べるための道具で、自動では動きません。`-probe` を付けて実行したときだけ、Zelogx のサーバーが、着信が届くかを見るために、パブリック IP の 3 つのポートへ接続します。
 
-## 作り方
+## 作り方と、確かめ方
 
-コードは、AI の開発ツールである Claude Code が、1 人の指示のもとで書いています。その 1 人は、何を作るかを決め、本物のホストで試し、仕組みを調べていますが、コードを 1 行ずつ確かめるレビューはしていません。push のたびに、自動テストと、使っている部品の既知の弱点の検査が動きます。どこに入れるかを決めるときの材料にしてください。
+コードは、AI の開発ツールである Claude Code が書いています。何を作るかを決め、本物の Proxmox VE で使って確かめるのは人間です。コードを 1 行ずつ読むことよりも、結果で確かめています。
+
+- 数えた通信量を、同じ通信の tcpdump と突き合わせる
+- コードを変えるたびに、自動テストと、使っている部品の既知の弱点の検査を動かす
+- 権限を小さく分け、1 か所の間違いが、ほかに広がりにくくする
