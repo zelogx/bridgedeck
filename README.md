@@ -42,6 +42,8 @@ Bridgedeck is most interesting on a host where several VMs and containers are al
 
 ## What it does to your host
 
+Which processes run, with which permissions, and what happens if one is broken into: see [ARCHITECTURE.md](ARCHITECTURE.md). No long-running process is root, and the one you reach from the browser has no privileges.
+
 - **It only watches.** Small eBPF programs on the host side of each guest's NIC count packets and pass them on. Network, firewall and guest settings of PVE are not changed. There are two exceptions: blocking, which is off until you turn it on, and the sink container, which is created only when you run `bridgedeck sink create`
 - **It is light by design.** Small eBPF programs in the kernel, on the host side of each guest's NIC, read only the packet headers and count. Every 2 seconds, Bridgedeck picks up the totals. Packets are not copied, changed or held back. (Payload is read only on request: a capture you start, or names from DNS replies, which is off by default.) The services used less than 0.1% of one CPU core and about 30 to 50 MB of memory in total, even under heavy traffic
 - **Each packet costs a little CPU time.** While your CPU has headroom, throughput stays the same. Close to the limit, the top speed drops, and how much depends on your CPU (mostly the speed of a single core) and on the traffic. On a laptop CPU (Core i7-1360P, 28 W; Proxmox VE itself ran in a VM), TCP from a VM to a container ran at the same speed with and without Bridgedeck at 1, 10 and 30 Gbps. With no limit set, it dropped by about 10% (from 53 to 48 Gbps), and a flood of the smallest UDP packets dropped by a little over 20% (from 1.17 to 0.89 million packets per second), about 0.3 microseconds more per packet

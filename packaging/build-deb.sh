@@ -22,7 +22,7 @@ install -m 755 packaging/bridgedeck "$R/usr/bin/"
 install -m 755 deploy/auth-setup.sh deploy/auth-cert.sh "$L/"
 install -m 644 packaging/cleanup.sh packaging/lang.sh packaging/sink.sh "$L/"
 install -m 644 packaging/units/* "$R/usr/lib/systemd/system/"
-install -m 644 README.md README_jp.md COUNTING.md COUNTING_jp.md LICENSE "$DOC/"
+install -m 644 README.md README_jp.md COUNTING.md COUNTING_jp.md ARCHITECTURE.md ARCHITECTURE_jp.md LICENSE "$DOC/"
 # 使っている部品の一覧（SBOM）と、そのライセンス。実行ファイルに本当に入っているものだけ
 ver() { dpkg-query -W -f '${Version}' "$1"; }
 O=dist/bridgedeck_${V}_amd64.deb; SBOM=${O%.deb}.cdx.json; MODS=$(mktemp)
