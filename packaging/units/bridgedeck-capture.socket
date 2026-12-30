@@ -3,9 +3,12 @@
 [Unit]
 Description=Bridgedeck capture request socket
 PartOf=bridgedeck.service
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=/run/bridgedeck-capture.sock
 SocketMode=0660
 SocketGroup=bridgedeck
 RemoveOnStop=yes
+# Too many requests at once must not close the socket for good. PollLimit (15 in 2 seconds by default) makes them wait
+TriggerLimitIntervalSec=0

@@ -16,6 +16,7 @@ import (
 
 	"github.com/oschwald/maxminddb-golang"
 
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -40,7 +41,7 @@ func Open(dir string) (*DB, error) {
 	}
 	a, err := open("asn")
 	if err != nil {
-		c.Close()
+		_ = c.Close()
 		return nil, err
 	}
 	return &DB{c, a}, nil
@@ -48,7 +49,7 @@ func Open(dir string) (*DB, error) {
 
 // Built は、国のデータが作られた年月を返す。
 func (d *DB) Built() string {
-	return time.Unix(int64(d.country.Metadata.BuildEpoch), 0).UTC().Format("2006-01")
+	return time.Unix(num.I64(uint64(d.country.Metadata.BuildEpoch)), 0).UTC().Format("2006-01")
 }
 
 // Lookup は、ip の国と運営元を返す。載っていない IP なら ok は false。

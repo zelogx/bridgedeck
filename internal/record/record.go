@@ -20,6 +20,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -265,6 +266,9 @@ func (r *Record) hour(now time.Time) *hour {
 	return h
 }
 
+// Unsaved は、Encode したものを書けなかったときに呼ぶ。次の Encode で、もう一度作る。
+func (r *Record) Unsaved() { r.dirty = true }
+
 // Encode は、保存する中身を作る。前回から変わっていなければ nil を返す。
 func (r *Record) Encode() ([]byte, error) {
 	if !r.dirty {
@@ -304,7 +308,7 @@ func Write(dir string, b []byte) error {
 // 壊れていれば、名前を変えて残し、新しく始める（err も返す）。
 func Load(dir string) (*Record, error) {
 	r, path := New(), filepath.Join(dir, fileName)
-	b, err := os.ReadFile(path)
+	b, err := files.Read(dir, fileName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return r, nil
 	}

@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zelogx/bridgedeck/internal/files"
 )
 
 var licenses = map[string]string{
@@ -92,7 +94,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		b, err := os.ReadFile(path)
+		b, err := files.Read(filepath.Dir(path), filepath.Base(path))
 		if err != nil {
 			log.Fatal(err)
 		}

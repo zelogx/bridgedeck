@@ -312,7 +312,7 @@ static __always_inline void add_flow(struct flow_val *v, __u64 bytes, __u64 pkts
 	/* 足す先を条件で変えると、CAP_PERFMON なしでは検査に通らない。
 	 * 足す先は固定し、足す値（0 か 1）を変える */
 	__u32 syn = (f & TCP_SYN) != 0, ack = (f & TCP_ACK) != 0;
-	__sync_fetch_and_add(&v->syn, syn & !ack);
+	__sync_fetch_and_add(&v->syn, syn & (ack ^ 1));
 	__sync_fetch_and_add(&v->synack, syn & ack);
 	__sync_fetch_and_add(&v->rst, (f & TCP_RST) != 0);
 }

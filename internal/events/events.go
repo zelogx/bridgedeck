@@ -7,6 +7,7 @@ package events
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -154,10 +156,13 @@ func (j *Journal) Fresh() []schema.Event {
 	for _, e := range j.fresh {
 		out = append(out, *e)
 	}
-	slices.SortFunc(out, func(a, b schema.Event) int { return int(int64(a.ID) - int64(b.ID)) })
+	slices.SortFunc(out, func(a, b schema.Event) int { return cmp.Compare(a.ID, b.ID) })
 	clear(j.fresh)
 	return out
 }
+
+// Unsaved は、Encode したものを書けなかったときに呼ぶ。次の Encode で、もう一度作る。
+func (j *Journal) Unsaved() { j.dirty = true }
 
 // Encode は、保存する中身を作る。前回から変わっていなければ nil を返す。
 func (j *Journal) Encode() ([]byte, error) {
@@ -197,7 +202,7 @@ func Write(dir string, b []byte) error {
 // Load は、前回の続きから始める。壊れていれば、名前を変えて残し、新しく始める（err も返す）。
 func Load(dir string, now time.Time) (*Journal, error) {
 	j, path := New(), filepath.Join(dir, fileName)
-	b, err := os.ReadFile(path)
+	b, err := files.Read(dir, fileName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return j, nil
 	}

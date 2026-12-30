@@ -113,11 +113,11 @@ func TestBundle(t *testing.T) {
 		for _, f := range z.File {
 			r, _ := f.Open()
 			x, _ := io.ReadAll(r)
-			_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, f.Name)), 0o755)
+			_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, f.Name)), 0o700)
 			_ = os.WriteFile(filepath.Join(dir, f.Name), x, 0o600)
 		}
-		if out := os.Getenv("MCPB_OUT"); out != "" { // 公式の道具で確かめるとき
-			_ = os.WriteFile(out, b, 0o600)
+		if os.Getenv("MCPB_KEEP") != "" { // 公式の道具で確かめるとき
+			_ = os.WriteFile("test.mcpb", b, 0o600)
 		}
 		return dir
 	}
@@ -168,8 +168,8 @@ func TestRemoveWithoutDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := filepath.Join(dir, file+".tmp") // 書き込み先をふさぐ（root でも書けない）
-	if err := os.Mkdir(block, 0o700); err != nil {
+	away := dir + "-away" // 書き込み先をなくす（root でも書けない）
+	if err := os.Rename(dir, away); err != nil {
 		t.Fatal(err)
 	}
 	if gone, err := s.Remove(func(Conn) bool { return true }); err == nil || len(gone) != 1 {
@@ -181,7 +181,9 @@ func TestRemoveWithoutDisk(t *testing.T) {
 	if s.Retry() == nil {
 		t.Error("まだ書けないのに、書けたことになった")
 	}
-	_ = os.Remove(block)
+	if err := os.Rename(away, dir); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Retry(); err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +193,33 @@ func TestRemoveWithoutDisk(t *testing.T) {
 	}
 	if _, ok := again.Find(tok); ok {
 		t.Error("再起動したら、取り消したものが戻った")
+	}
+}
+
+// 壊れたファイルが残っていても起動し、前の接続はすべて使えない。壊れたものは、名前を変えて残す
+func TestLoadBroken(t *testing.T) {
+	for _, b := range []string{"", "[", `{"a":1}`, `[{"id":"aa","user":"root@pam","created":4000000000,"hash":"x"},{"id":1}]`, "\x00\xff"} {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, file), []byte(b), 0o600)
+		s, err := Load(dir)
+		if s == nil || err == nil {
+			t.Fatalf("%q: %v", b, err)
+		}
+		if n := len(s.List()); n != 0 {
+			t.Errorf("%q: 壊れたファイルから、接続が %d 個できた", b, n)
+		}
+		if x, _ := os.ReadFile(filepath.Join(dir, file+".bad")); string(x) != b {
+			t.Errorf("%q: 残っていない", b)
+		}
+		_, tok, err := s.Create("a@pve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Load(dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.Find(tok); !ok {
+			t.Errorf("%q: 作り直したものが使えない", b)
+		}
 	}
 }

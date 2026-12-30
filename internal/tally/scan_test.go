@@ -4,11 +4,13 @@
 package tally
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"testing"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -23,7 +25,7 @@ func one(t *testing.T, x *Tally, now time.Time, w string) schema.Scan {
 
 func TestScans(t *testing.T) {
 	try := func(x *Tally, ip string, port int, at time.Time) {
-		x.Add([]schema.Flow{in(ip, uint16(port), 1)}, false, at, where)
+		x.Add([]schema.Flow{in(ip, num.U16(port), 1)}, false, at, where)
 	}
 	// 1 つの IP が続けて試す
 	x := New(t0)
@@ -98,4 +100,9 @@ func TestScanStateAndLimits(t *testing.T) {
 		t.Error("上限", n, x.netPorts)
 	}
 }
-func in4(i int) netip.Addr { return netip.AddrFrom4([4]byte{8, byte(i >> 8), byte(i), 1}) }
+func in4(i int) netip.Addr {
+	var b [4]byte
+	binary.BigEndian.PutUint16(b[1:], num.U16(i))
+	b[0], b[3] = 8, 1
+	return netip.AddrFrom4(b)
+}

@@ -19,10 +19,10 @@ func TestCPU(t *testing.T) {
 	put := func(dir string, usec int) {
 		t.Helper()
 		p := filepath.Join(root, dir)
-		if err := os.MkdirAll(p, 0o755); err != nil {
+		if err := os.MkdirAll(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(p, "cpu.stat"), fmt.Appendf(nil, "usage_usec %d\nuser_usec 1\n", usec), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(p, "cpu.stat"), fmt.Appendf(nil, "usage_usec %d\nuser_usec 1\n", usec), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -39,7 +39,7 @@ func TestCPU(t *testing.T) {
 	put("qemu.slice/9001.scope", 8_000_000)
 	put("lxc/101", 7)
 	for f, v := range map[string]string{"cpu": "51.73", "io": "0.08", "memory": "0.00"} {
-		if err := os.WriteFile(filepath.Join(root, "qemu.slice/9001.scope", f+".pressure"), []byte("some avg10="+v+" avg60=11.47 avg300=2.48 total=8055969\nfull avg10=9.00 avg60=0.00 avg300=0.00 total=0\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "qemu.slice/9001.scope", f+".pressure"), []byte("some avg10="+v+" avg60=11.47 avg300=2.48 total=8055969\nfull avg10=9.00 avg60=0.00 avg300=0.00 total=0\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

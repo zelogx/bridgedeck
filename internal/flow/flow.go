@@ -21,6 +21,7 @@ import (
 	"github.com/cilium/ebpf/link"
 
 	"github.com/zelogx/bridgedeck/internal/nic"
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -126,7 +127,7 @@ func (c *Collector) Close() {
 
 func (a *attached) close() {
 	for _, l := range append(a.links, a.dns...) {
-		l.Close()
+		_ = l.Close()
 	}
 }
 
@@ -180,7 +181,7 @@ func (c *Collector) LearnMACs(macs map[string]string) {
 		if err != nil || len(m) != 6 || m[0]&1 != 0 { // 個別の宛先だけ
 			continue
 		}
-		_ = c.coll.Maps["bd_macs"].Put(macKey{Ifindex: uint32(idx), MAC: [6]byte(m)}, uint8(1))
+		_ = c.coll.Maps["bd_macs"].Put(macKey{Ifindex: num.U32(idx), MAC: [6]byte(m)}, uint8(1))
 	}
 }
 
@@ -190,7 +191,7 @@ func (c *Collector) attach(n nic.NIC) (*attached, error) {
 	// 読めなくても、ゲストが送信した時点で eBPF が覚えるので続ける
 	macs, _ := nic.LearnedMACs(n.Index)
 	for _, m := range macs {
-		_ = c.coll.Maps["bd_macs"].Put(macKey{Ifindex: uint32(n.Index), MAC: m}, uint8(1))
+		_ = c.coll.Maps["bd_macs"].Put(macKey{Ifindex: num.U32(n.Index), MAC: m}, uint8(1))
 	}
 	var err error
 	if a.links, err = link2(c.coll, n.Index, "bd_in", "bd_eg"); err != nil {
@@ -213,7 +214,7 @@ func link2(coll *ebpf.Collection, index int, in, eg string) ([]link.Link, error)
 		l, err := link.AttachTCX(link.TCXOptions{Interface: index, Program: coll.Programs[prog], Attach: at, Anchor: link.Head()})
 		if err != nil {
 			for _, l := range out {
-				l.Close()
+				_ = l.Close()
 			}
 			return nil, err
 		}

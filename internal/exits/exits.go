@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -117,7 +119,7 @@ func File(path string, now time.Time) []schema.Exit {
 	if err != nil || st.Size() > 4096 {
 		return nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := files.Read(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil
 	}

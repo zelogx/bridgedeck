@@ -17,8 +17,8 @@ func TestRead(t *testing.T) {
 	sys := t.TempDir()
 	put := func(f, s string) {
 		p := filepath.Join(sys, f)
-		_ = os.MkdirAll(filepath.Dir(p), 0o755)
-		_ = os.WriteFile(p, []byte(s+"\n"), 0o644)
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		_ = os.WriteFile(p, []byte(s+"\n"), 0o600)
 	}
 	put("vmbr0/mtu", "1500")
 	put("vmbr0/bridge/vlan_filtering", "1")

@@ -48,7 +48,7 @@ func (e *Engine) Handler() http.Handler {
 		}
 		q.Rule.By = q.By
 		err := e.Add(q.Rule)
-		log.Printf("audit user=%q op=\"block\" target=%q rst=%v until=%d err=%v", q.By, q.Rule.Net, q.Rule.RST, q.Rule.Until, err)
+		log.Printf("audit user=%q op=\"block\" target=%q rst=%v until=%d err=%q", q.By, q.Rule.Net, q.Rule.RST, q.Rule.Until, text(err))
 		done(w, err)
 	})
 	mux.HandleFunc("POST /remove", func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +60,7 @@ func (e *Engine) Handler() http.Handler {
 		if err == nil && len(out) == 0 {
 			err = errors.New("no such rule")
 		}
-		log.Printf("audit user=%q op=\"unblock\" target=%q err=%v", q.By, q.Rule.Net, err)
+		log.Printf("audit user=%q op=\"unblock\" target=%q err=%q", q.By, q.Rule.Net, text(err))
 		done(w, err)
 	})
 	mux.HandleFunc("POST /clear", func(w http.ResponseWriter, r *http.Request) {
@@ -69,10 +69,18 @@ func (e *Engine) Handler() http.Handler {
 			return
 		}
 		out, err := e.Remove(func(Rule) bool { return true })
-		log.Printf("audit user=%q op=\"unblock all\" target=\"%d rules\" err=%v", q.By, len(out), err)
+		log.Printf("audit user=%q op=\"unblock all\" target=\"%d rules\" err=%q", q.By, len(out), text(err))
 		done(w, err)
 	})
 	return mux
+}
+
+// text は、エラーの文。依頼に書かれた文字列が入りうるので、記録するときは %q で書く（改行で、偽の行を作れないように）。
+func text(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // Expire は、期限の過ぎた規則を一覧からも消す（止めるのは、eBPF が期限どおりにやめている）。

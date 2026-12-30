@@ -38,6 +38,7 @@ type fakePVE struct {
 	mu     sync.Mutex
 	groups map[string]string
 	off    map[string]bool
+	perms  map[string]json.RawMessage // PVE が計算した権限を、そのまま返す
 	down   bool
 }
 
@@ -69,6 +70,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(401)
 		}
 	case path == "/access/permissions":
+		if p := f.perms[r.URL.Query().Get("userid")]; p != nil {
+			reply(p)
+			return
+		}
 		switch r.URL.Query().Get("userid") {
 		case "none@pve":
 			reply(map[string]any{})
@@ -105,7 +110,7 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
-	f := &fakePVE{groups: map[string]string{"cap@pve": "bridgedeck-capture", "blk@pve": "bridgedeck-block"}, off: map[string]bool{}}
+	f := &fakePVE{groups: map[string]string{"cap@pve": "bridgedeck-capture", "blk@pve": "bridgedeck-block", "view@pve": "bridgedeck-view", "tfa@pve": "bridgedeck-view", "none@pve": "bridgedeck-view", "part@pve": "bridgedeck-view"}, off: map[string]bool{}}
 	p := httptest.NewTLSServer(f)
 	t.Cleanup(p.Close)
 	dir := t.TempDir()
@@ -116,7 +121,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), diag: diagnose.New(time.Now(), func(string) bool { return false }), auth: auth.New(b)}
-	h.auth.OnRole = h.roleChanged
+	h.auth.OnRole, h.auth.Open = h.roleChanged, h.open
 	if h.captures, err = newCaptures(filepath.Join(dir, "none.sock"), filepath.Join(dir, "x"), func([]byte) {}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +143,7 @@ func newRig(t *testing.T) *rig {
 			w.WriteHeader(204)
 		}))
 	}()
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	h.blocks = &blocks{c: block.Dial(sock), guests: map[int]bool{104: true}}
 	h.mine = []string{"203.0.113.5"}
 	if h.conns, err = newConnections(filepath.Join(dir), "ca", filepath.Join(dir, "token")); err != nil {
@@ -241,7 +246,7 @@ func TestLogin(t *testing.T) {
 		want           int
 		text           string
 	}{
-		{"view@pve", "bad", "", 401, "login failed"}, {"none@pve", "good", "", 403, "may not view all VMs"}, {"part@pve", "good", "", 403, "may not view all VMs"},
+		{"view@pve", "bad", "", 401, "login failed"}, {"none@pve", "good", "", 403, "may not view all VMs"}, {"part@pve", "good", "", 403, "may not view all VMs"}, {"monitor@pve", "good", "", 403, "not allowed to use Bridgedeck"},
 		{"tfa@pve", "good", "", 401, "need_code"}, {"tfa@pve", "good", "000000", 401, "login failed"}, {"tfa@pve", "good", "123456", 200, "tfa@pve"},
 		{"x\naudit user=root@pve", "bad", "", 401, ""}, {"", "good", "", 400, ""},
 	} {
@@ -296,9 +301,9 @@ func TestSocketAndRoles(t *testing.T) {
 	if s := until(c, "capture.status"); !strings.Contains(s, "secret-capture") {
 		t.Error(s)
 	}
-	// グループから外れると、つないだまま見るだけになる
+	// 見るだけのグループに移ると、つないだまま見るだけになる
 	g.pve.mu.Lock()
-	delete(g.pve.groups, "cap@pve")
+	g.pve.groups["cap@pve"] = "bridgedeck-view"
 	g.pve.mu.Unlock()
 	g.h.auth.Check(ctx)
 	if s := until(c, "session.status"); !strings.Contains(s, `"capture":false`) {
@@ -310,6 +315,32 @@ func TestSocketAndRoles(t *testing.T) {
 	if w, _ := g.call("POST", "/api/captures/stop", "", capt); w.StatusCode != 403 {
 		t.Error("外れた後も操作できた", w.StatusCode)
 	}
+	// どのグループにもいなくなると、PVE のすべてを見られる人でも切れる
+	_, _, out := g.login("cap@pve", "good", "")
+	x, err := dial(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.pve.mu.Lock()
+	delete(g.pve.groups, "cap@pve")
+	g.pve.mu.Unlock()
+	g.h.auth.Check(ctx)
+	for err == nil {
+		_, _, err = x.Read(ctx)
+	}
+	if websocket.CloseStatus(err) != 4001 {
+		t.Error("グループから外しても、切れない", err)
+	}
+	if st, _, _ := g.login("cap@pve", "good", ""); st != 403 {
+		t.Error("外した後も、ログインできた", st)
+	}
+	g.pve.mu.Lock()
+	g.pve.groups["cap@pve"] = "bridgedeck-view"
+	g.pve.mu.Unlock()
+	if _, _, capt = g.login("cap@pve", "good", ""); capt == "" {
+		t.Error("戻しても、ログインできない")
+	}
+	err = nil
 	// 無効にされると切れる
 	g.pve.mu.Lock()
 	g.pve.off["view@pve"] = true
@@ -455,7 +486,7 @@ func TestConnection(t *testing.T) {
 		t.Error("ほかの人の分を取り消せた", st)
 	}
 	g.pve.mu.Lock()
-	g.pve.groups["cap@pve"], g.pve.off["view@pve"] = "", true
+	g.pve.groups["cap@pve"], g.pve.off["view@pve"] = "bridgedeck-view", true
 	g.pve.mu.Unlock()
 	g.h.auth.Check(context.Background())
 	if st, _ := ask("/mcp", b, "{}"); st != 202 {
@@ -477,7 +508,7 @@ func TestMCPLimits(t *testing.T) {
 			t.Error(err)
 			return 0
 		}
-		w.Body.Close()
+		_ = w.Body.Close()
 		return w.StatusCode
 	}
 	_, tok, err := g.h.conns.Create("view@pve")

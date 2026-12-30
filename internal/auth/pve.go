@@ -16,24 +16,36 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
 const (
+	viewGroup    = "bridgedeck-view"
 	captureGroup = "bridgedeck-capture"
 	blockGroup   = "bridgedeck-block"
 )
 
 // Rights は、その人が今できること。
-type Rights struct{ View, Capture, Block bool }
+type Rights struct {
+	View, Capture, Block bool
+	Outside              bool // 全体を見られる権限はあるが、使う人として入れられていない
+}
+
+// allowed は、全体を見られる人の、できること。開けるのは、グループに入れた人だけにする。
+// PVEAuditor は、監視など、ほかの目的でも渡すため。root@pam はホストの root で、自分を入れられるので、はじめから開ける。
+func allowed(user string, groups []string) Rights {
+	r := Rights{Capture: slices.Contains(groups, captureGroup), Block: slices.Contains(groups, blockGroup)}
+	r.View = user == "root@pam" || r.Capture || r.Block || slices.Contains(groups, viewGroup)
+	r.Outside = !r.View
+	return r
+}
 
 var (
 	errDenied   = errors.New("login rejected")
@@ -42,18 +54,25 @@ var (
 
 // PVE は、同じホストの PVE API への問い合わせ。
 type PVE struct {
-	base, token string
-	c           http.Client
-	quiet       sync.Map // VMID → ゲストエージェントが答えないので、待っている間（silence）
+	token string
+	c     http.Client
+	quiet sync.Map // VMID → ゲストエージェントが答えないので、待っている間（silence）
 }
 
-// NewPVE は、dir の ca.pem と token を使う。
+// api は、問い合わせ先。文字列を組み立てて変えられないよう、固定にする。実際につなぐ先は、NewPVE が起動時に 1 つに決める
+const api = "https://pve.invalid/api2/json"
+
+// NewPVE は、dir の ca.pem と token を使う。base（https://アドレス:ポート）のほかには、つながない。
 func NewPVE(base, dir string) (*PVE, error) {
-	ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Port() == "" {
+		return nil, errors.New("the PVE API must be given as https://ADDRESS:PORT")
+	}
+	ca, err := files.Read(dir, "ca.pem")
 	if err != nil {
 		return nil, err
 	}
-	tok, err := os.ReadFile(filepath.Join(dir, "token"))
+	tok, err := files.Read(dir, "token")
 	if err != nil {
 		return nil, err
 	}
@@ -61,9 +80,15 @@ func NewPVE(base, dir string) (*PVE, error) {
 	if !pool.AppendCertsFromPEM(ca) {
 		return nil, errors.New("cannot read ca.pem")
 	}
-	return &PVE{base: base, token: strings.TrimSpace(string(tok)), c: http.Client{
-		Timeout:       15 * time.Second,
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+	return &PVE{token: strings.TrimSpace(string(tok)), c: http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: u.Hostname()},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "tcp", u.Host)
+			},
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -74,7 +99,7 @@ func (p *PVE) do(ctx context.Context, method, path string, form url.Values, v an
 	if form != nil {
 		body = strings.NewReader(form.Encode())
 	}
-	r, err := http.NewRequestWithContext(ctx, method, p.base+"/api2/json"+path, body)
+	r, err := http.NewRequestWithContext(ctx, method, api+path, body)
 	if err != nil {
 		return 0, errors.New("cannot build the request to PVE")
 	}
@@ -167,7 +192,7 @@ func (p *PVE) rights(ctx context.Context, user string) (r Rights, err error) {
 	if !seesAll(perms) {
 		return r, nil
 	}
-	return Rights{true, slices.Contains(u.Groups, captureGroup), slices.Contains(u.Groups, blockGroup)}, nil
+	return allowed(user, u.Groups), nil
 }
 
 // seesAll は、すべての VM を見られる人か。一部の VM だけ外されている人も断る。
@@ -182,6 +207,21 @@ func seesAll(perms map[string]map[string]int) bool {
 		}
 	}
 	return true
+}
+
+// Destroyed は、since（UNIX 秒）より後に、その番号の VM・CT が最後に消された時刻。なければ 0。
+func (p *PVE) Destroyed(ctx context.Context, node string, vmid int, since int64) (at int64, err error) {
+	var l []struct {
+		Type, Status string
+		StartTime    int64
+	}
+	_, err = p.do(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/tasks?vmid=%d&since=%d&limit=500", url.PathEscape(node), vmid, since), nil, &l)
+	for _, x := range l {
+		if (x.Type == "qmdestroy" || x.Type == "vzdestroy") && (x.Status == "OK" || strings.HasPrefix(x.Status, "WARNINGS")) && x.StartTime > since {
+			at = max(at, x.StartTime)
+		}
+	}
+	return at, err
 }
 
 // Guests は、node にある VM・CT の名前とコアの数。

@@ -90,7 +90,7 @@ In the other direction, `collector` accepts only four fixed requests: turn DNS n
 - Bridgedeck has no user list of its own. `web` passes the password to the PVE API, which decides. It does not store the password, and it throws away the ticket PVE returns
 - Failed logins are limited: 10 from one IP address and 20 for one user within 10 minutes. After that, logins are refused until the time has passed
 - The session cookie cannot be read by scripts and is not sent from other sites. A session ends after 1 hour without use, or after 12 hours
-- Your permissions are checked against PVE again every 30 seconds. Seeing the page needs permission to view everything in PVE. Capturing and blocking each need membership in a PVE group, and nobody is in them at first
+- Your permissions are checked against PVE again every 30 seconds. Seeing the page needs permission to view everything in PVE and membership in the group `bridgedeck-view` (`root@pam` can always see it). Capturing and blocking each need membership in a PVE group, and nobody is in them at first
 - To read the settings, `web` uses its own API token with the `PVEAuditor` role (read-only)
 
 ## If something is broken into
@@ -112,7 +112,7 @@ The links go straight to files. Some AI tools can read files on GitHub but not f
 
 | Question | Files |
 | --- | --- |
-| What does it send outside? | [`exits.go`](internal/exits/exits.go) (public IP), [`line.go`](internal/line/line.go) (STUN), [`names.go`](internal/names/names.go) (reverse DNS), [`packaging/bridgedeck`](packaging/bridgedeck) (country data, during `setup`) |
+| What does it send outside? | [`exits.go`](internal/exits/exits.go) (public IP), [`line.go`](internal/line/line.go) (STUN and the first hops), [`names.go`](internal/names/names.go) (reverse DNS), [`packaging/bridgedeck`](packaging/bridgedeck) (country data, during `setup`) |
 | What does it do in the kernel? | [`flows.bpf.c`](bpf/flows.bpf.c), [`dns.bpf.c`](bpf/dns.bpf.c), [`block.bpf.c`](bpf/block.bpf.c), [`parse.h`](bpf/parse.h) |
 | How does it attach, and what does it read? | [`collector/main.go`](cmd/bridgedeck-collector/main.go), [`flow.go`](internal/flow/flow.go) |
 | What can be asked of the privileged part? | [`feed.go`](internal/feed/feed.go) |
@@ -132,4 +132,5 @@ The code is written by Claude Code, an AI coding tool. A person decides what to 
 
 - The numbers are compared with tcpdump on the same traffic
 - Every change to the code runs the automated tests and a check for known vulnerabilities in the libraries
+- Before each release that changes the code, we run static analysis and attack the running web interface with several tools
 - Permissions are split into small parts, so that a mistake in one has less effect on the rest

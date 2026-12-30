@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only / © 2026 Zelogx -->
 <html lang="ja">
 <head>
@@ -13,10 +13,10 @@
   <form id="loginform">
     <h1>Bridgedeck</h1>
     <p>Proxmox VE のアカウントでログインします</p>
-    <label for="user">ユーザー名</label><input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
+    <label for="user">ユーザー名</label><input id="user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
     <label for="password">パスワード</label><input id="password" name="password" type="password" autocomplete="current-password" required>
     <label for="realm">レルム</label><select id="realm"></select>
-    <div id="coderow" hidden><label for="code">2 要素認証のコード</label><input id="code" name="code" autocomplete="one-time-code" maxlength="64"></div>
+    <div id="coderow" hidden><label for="code">2 要素認証のコード</label><input id="code" type="text" name="code" autocomplete="one-time-code" maxlength="64"></div>
     <p id="loginerr" role="alert"></p>
     <button id="loginbtn" type="submit">ログイン</button>
     <select class="lang" aria-label="Language / 言語"><option value="ja" lang="ja">日本語</option><option value="en" lang="en">English</option></select>
@@ -42,6 +42,11 @@
       <label for="demo">デモ用の表示</label><input id="demo" type="checkbox" role="switch" aria-describedby="demohelp">
       <p id="demohelp">記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名、VM・CT の名前を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。</p>
       <p id="demowarn" role="status" hidden></p>
+    </div>
+    <div class="set" id="staybox" hidden>
+      <span id="staylabel">画面を出しっぱなしにする</span><button id="stay" type="button" aria-labelledby="staylabel" aria-describedby="stayhelp">始める</button>
+      <p id="stayhelp">壁のモニターなどのために、時間が来てもログアウトしないようにします。だれでもさわれる画面になるので、見るだけになり、キャプチャ・ブロック・AI の接続の操作はできなくなります。同じブラウザのほかのタブも同じです。元に戻すには、ログインし直します。</p>
+      <p id="stayerr" role="alert"></p>
     </div>
     <div id="dnsbox">
       <h3>見ている全員に効くもの</h3>

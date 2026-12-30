@@ -119,15 +119,24 @@ Then open `https://localhost:8787/`.
 
 | Action | Condition |
 | --- | --- |
-| View | Permission to see everything in PVE (such as PVEAuditor) |
-| Capture packets | Member of the group `bridgedeck-capture` |
-| Block peers | Member of the group `bridgedeck-block`, after `bridgedeck block enable` |
+| View | `root@pam`. Other users need permission to see everything in PVE (such as PVEAuditor on `/`) and the group `bridgedeck-view` |
+| Capture packets | Member of the group `bridgedeck-capture` (can view too) |
+| Block peers | Member of the group `bridgedeck-block` (can view too), after `bridgedeck block enable` |
 
 ```bash
-pveum user modify <user> --append --groups bridgedeck-capture
+pveum user modify <user> --append --groups bridgedeck-view      # view
+pveum user modify <user> --append --groups bridgedeck-capture   # capture too
 ```
 
+A user who is in charge of only some VMs or pools, such as the administrator of a tenant, cannot sign in even as a member of the group, because the map shows every guest and the network of the host. Capturing covers every guest too, and unencrypted traffic can be read in full, so add only people you trust as much as root on the host.
+
 Even root cannot capture until it is in this group. Uninstalling removes the group, so add the users again after a reinstall.
+
+### Keeping the page on a screen
+
+A login ends after 1 hour without use, or after 12 hours. For a screen on the wall, open the settings (the gear at the top right) and press "Keep this page open". That page is no longer logged out by time, and it becomes view only. To go back, log in again.
+
+After Bridgedeck or the browser restarts, log in and press it again.
 
 ## Language
 
@@ -138,7 +147,7 @@ The page follows your browser's language (English or Japanese). You can change i
 By default, Bridgedeck asks external servers for the following. Use `bridgedeck setup --local-only`, or empty `WEB_OPTS` in `/etc/bridgedeck/bridgedeck.conf`, to turn this off.
 
 - Your own public IP (Cloudflare)
-- Your Internet connection type (STUN servers of Cloudflare and Google)
+- Your Internet connection type, once a day (STUN servers of Cloudflare and Google). To see the first routers on the way out, it also sends 4 small UDP packets toward 1.1.1.1 that expire after 1 to 4 hops, like traceroute
 - Names of peers, by reverse DNS lookup (the DNS server this host uses). That server sees the IP addresses of the peers, including those on your LAN
 
 Countries and operators are looked up in local data (DB-IP Lite), so no peer IP is sent out for that. `setup` asks before downloading the data.

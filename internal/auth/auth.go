@@ -47,7 +47,8 @@ type Session struct {
 
 	capture, block   atomic.Bool
 	created          time.Time
-	touched, checked time.Time // Manager.mu で守る
+	touched, checked time.Time   // Manager.mu で守る
+	stay             atomic.Bool // 出しっぱなしの画面。時間で切れない代わりに、見ることしかできない
 }
 
 func (s *Session) CanCapture() bool { return s.capture.Load() }
@@ -64,11 +65,12 @@ func Local(name string) *Session {
 type Manager struct {
 	pve     backend
 	now     func() time.Time
-	OnRole  func(*Session)    // キャプチャできるかが変わった
-	OnLost  func(user string) // グループから外れた・見られなくなった
-	OnGone  func(user string) // 見られなくなった（消された・無効になったも含む）
-	Owners  func() []string   // セッションがなくても権限を見続ける人（キャプチャを動かしている人）
-	busy    chan struct{}     // PVE に同時に確かめる数
+	OnRole  func(*Session)      // キャプチャできるかが変わった
+	OnLost  func(user string)   // グループから外れた・見られなくなった
+	OnGone  func(user string)   // 見られなくなった（消された・無効になったも含む）
+	Owners  func() []string     // セッションがなくても権限を見続ける人（キャプチャを動かしている人）
+	Open    func(*Session) bool // いま画面を開いているか。出しっぱなしの画面のため
+	busy    chan struct{}       // PVE に同時に確かめる数
 	mu      sync.Mutex
 	byToken map[[32]byte]*Session
 	fails   map[string][]time.Time
@@ -77,7 +79,7 @@ type Manager struct {
 }
 
 func New(p backend) *Manager {
-	return &Manager{pve: p, now: time.Now, OnRole: func(*Session) {}, OnLost: func(string) {}, OnGone: func(string) {}, Owners: func() []string { return nil }, busy: make(chan struct{}, 4), byToken: map[[32]byte]*Session{}, fails: map[string][]time.Time{}, seen: map[string]time.Time{}}
+	return &Manager{pve: p, now: time.Now, OnRole: func(*Session) {}, OnLost: func(string) {}, OnGone: func(string) {}, Owners: func() []string { return nil }, Open: func(*Session) bool { return false }, busy: make(chan struct{}, 4), byToken: map[[32]byte]*Session{}, fails: map[string][]time.Time{}, seen: map[string]time.Time{}}
 }
 
 // SetClock は、試験で時刻を進めるため。動かし始める前に呼ぶ。
@@ -218,6 +220,11 @@ func (m *Manager) Login(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusServiceUnavailable, failure{Error: "could not check permissions with PVE"})
 		return
 	}
+	if can.Outside {
+		m.Audit(id, ip, "login failed", "not in the group bridgedeck-view")
+		answer(w, http.StatusForbidden, failure{Error: "this account is not allowed to use Bridgedeck. Ask your PVE administrator to add it to the group bridgedeck-view"})
+		return
+	}
 	if !can.View {
 		m.Audit(id, ip, "login failed", "no permission to view")
 		answer(w, http.StatusForbidden, failure{Error: "this account may not view all VMs. Ask your PVE administrator for PVEAuditor on /"})
@@ -233,6 +240,7 @@ func (m *Manager) Login(w http.ResponseWriter, r *http.Request) {
 	full := len(m.byToken) >= maxSessions
 	if !full {
 		m.byToken[sha256.Sum256(raw)] = s
+		m.seen[id] = now
 	}
 	m.mu.Unlock()
 	if full {
@@ -242,6 +250,17 @@ func (m *Manager) Login(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, cookie(base64.RawURLEncoding.EncodeToString(raw), 0))
 	m.Audit(id, ip, "login", "")
 	answer(w, http.StatusOK, s.info())
+	// Cookie は、同じブラウザのタブで共通。前の人のセッションを残すと、ほかのタブが前の人の名前のまま動き続ける。
+	// 先に新しい Cookie を届けてから終わらせる。ほかのタブは、すぐにつなぎ直して新しい人になる
+	if k, ok := key(r); ok {
+		_ = http.NewResponseController(w).Flush()
+		m.end(func(x [32]byte, _ *Session) string {
+			if x == k {
+				return "another login in the same browser"
+			}
+			return ""
+		})
+	}
 }
 
 func cookie(v string, age int) *http.Cookie {
@@ -252,10 +271,13 @@ type Info struct {
 	User    string `json:"user"`
 	Capture bool   `json:"capture"`
 	Block   bool   `json:"block"`
-	Login   bool   `json:"login"` // ログインして使っている（ログアウトできる）
+	Login   bool   `json:"login"`          // ログインして使っている（ログアウトできる）
+	Stay    bool   `json:"stay,omitempty"` // 出しっぱなしの画面
 }
 
-func (s *Session) info() Info { return Info{s.User, s.CanCapture(), s.CanBlock(), !s.created.IsZero()} }
+func (s *Session) info() Info {
+	return Info{s.User, s.CanCapture(), s.CanBlock(), !s.created.IsZero(), s.Staying()}
+}
 func (s *Session) Info() Info { return s.info() }
 
 func key(r *http.Request) ([32]byte, bool) {
@@ -299,15 +321,34 @@ func (m *Manager) Touch(s *Session) {
 // m.mu を持って呼ぶ
 func (m *Manager) expired(s *Session) string {
 	switch now := m.now(); {
+	case now.Sub(s.checked) > staleView:
+		return "cannot verify permissions"
+	case s.stay.Load():
+		if now.Sub(s.touched) > totalLimit { // 閉じた画面の分が、たまり続けないように
+			return "the page kept open was closed 12 hours ago"
+		}
+		return ""
 	case now.Sub(s.created) > totalLimit:
 		return "12 hours passed"
 	case now.Sub(s.touched) > idleLimit:
 		return "idle for 1 hour"
-	case now.Sub(s.checked) > staleView:
-		return "cannot verify permissions"
 	}
 	return ""
 }
+
+// Stay は、この画面を出しっぱなしにする。時間で切れなくなり、見ることしかできなくなる。
+// 前にだれがいるか分からない画面になるので、元には戻せない（ログインし直す）。権限を減らすだけなので、だれでも選べる。
+func (m *Manager) Stay(s *Session) {
+	m.mu.Lock() // Check が権限を書き直すのと、重ならないように
+	s.stay.Store(true)
+	s.capture.Store(false)
+	s.block.Store(false)
+	m.mu.Unlock()
+	m.Audit(s.User, s.IP, "keeps this page open (view only)", "")
+	m.OnRole(s)
+}
+
+func (s *Session) Staying() bool { return s.stay.Load() }
 
 func (m *Manager) end(match func([32]byte, *Session) string) {
 	type gone struct {
@@ -389,22 +430,19 @@ func (m *Manager) IPs() (l []string) {
 }
 
 // Confirmed は、user の見る権限を、最近確かめられているか。ログインしていない人（AI の接続を作った人）にも、画面と同じ期限を当てる。
-// まだ一度も確かめていなければ、いまから数える。
+// まだ一度も確かめていなければ、通さない（起動し直した直後に、PVE も答えないときなど）。
 func (m *Manager) Confirmed(user string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	at, ok := m.seen[user]
-	if !ok {
-		at = m.now()
-		m.seen[user] = at
-	}
-	return m.now().Sub(at) <= staleView
+	return ok && m.now().Sub(at) <= staleView
 }
 
 // Run は、期限と権限を確かめ直し続ける。
 func (m *Manager) Run(ctx context.Context) {
 	t := time.NewTicker(recheck)
 	defer t.Stop()
+	m.Check(ctx) // 起動したらすぐに。AI の接続は、これが済むまで使えない
 	for {
 		select {
 		case <-ctx.Done():
@@ -417,6 +455,19 @@ func (m *Manager) Run(ctx context.Context) {
 
 // Check は、期限と、ログイン中の全員の権限を 1 回確かめる。
 func (m *Manager) Check(ctx context.Context) {
+	var stay []*Session
+	m.mu.Lock()
+	for _, s := range m.byToken {
+		if s.stay.Load() {
+			stay = append(stay, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range stay {
+		if m.Open(s) {
+			m.Touch(s)
+		}
+	}
 	m.end(func(_ [32]byte, s *Session) string { return m.expired(s) })
 	users := map[string]bool{}
 	for _, u := range m.Owners() {
@@ -456,6 +507,9 @@ func (m *Manager) Check(ctx context.Context) {
 		for _, s := range m.byToken {
 			if s.User == u {
 				s.checked = at
+				if s.stay.Load() { // PVE での権限に関係なく、見るだけのまま
+					continue
+				}
 				if a, b := s.capture.Swap(can.Capture), s.block.Swap(can.Block); a != can.Capture || b != can.Block {
 					changed = append(changed, s)
 				}

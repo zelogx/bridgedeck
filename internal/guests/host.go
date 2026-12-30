@@ -70,8 +70,8 @@ func (h *Host) Read() (schema.HostLoad, bool) {
 			out.MemTotal, out.MemUsed = t<<10, (t-a)<<10
 		}
 	}
-	out.WaitCPU, _ = waiting(filepath.Join(h.proc, "pressure/cpu"))
-	out.WaitIO, _ = waiting(filepath.Join(h.proc, "pressure/io"))
-	out.WaitMem, _ = waiting(filepath.Join(h.proc, "pressure/memory"))
+	out.WaitCPU, _ = waiting(h.proc, "pressure/cpu")
+	out.WaitIO, _ = waiting(h.proc, "pressure/io")
+	out.WaitMem, _ = waiting(h.proc, "pressure/memory")
 	return out, true
 }

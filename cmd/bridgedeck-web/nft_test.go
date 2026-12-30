@@ -67,6 +67,29 @@ func TestInside(t *testing.T) {
 			t.Error(ip)
 		}
 	}
+	for name, want := range map[string]bool{"vnetpj01": true, "vmbr0": false, "": false, "none": false} {
+		if closed(name, l) != want {
+			t.Error(name)
+		}
+	}
+	for x, want := range map[[2]string]bool{{"10.1.0.9", "10.1.0.200"}: true, {"10.1.0.9", "10.0.0.9"}: false, {"10.1.0.9", "8.8.8.8"}: false, {"2001:db8::1", "2001:db8::9"}: true, {"2001:db8::1", "2001:db8:0:1::1"}: false, {"10.1.0.9", "2001:db8::1"}: false} {
+		if near(netip.MustParseAddr(x[0]), netip.MustParseAddr(x[1])) != want {
+			t.Error(x)
+		}
+	}
+	// vmbr1 は、外への口も、ホストの IP もない（ルーターの VM の内側など）。経路がないので、相手のゲストから考える
+	l = append(l, schema.Bridge{Name: "vmbr1", Type: "linux-bridge"})
+	at := func(ip netip.Addr) string {
+		return map[string]string{"10.0.0.1": "vmbr1", "10.0.0.2": "vmbr1", "192.0.2.7": "vmbr0", "10.1.0.1": "vnetpj01"}[ip.String()]
+	}
+	for _, c := range [][3]string{
+		{"10.0.0.1", "10.0.0.200", "10.0.0.200"}, {"10.0.0.200", "10.0.0.1", "10.0.0.200"}, {"10.0.0.1", "10.0.0.2", ""}, {"10.0.0.1", "8.8.8.8", ""},
+		{"192.0.2.7", "192.0.2.99", ""}, {"10.1.0.1", "10.1.0.99", "10.1.0.99"}, {"8.8.8.8", "10.1.0.99", "10.1.0.99"}, {"8.8.8.8", "8.8.4.4", ""},
+	} {
+		if x := unseen(netip.MustParseAddr(c[0]), netip.MustParseAddr(c[1]), at, l, r); x != c[2] {
+			t.Error(c, x)
+		}
+	}
 	// 止まると分かっていれば、だれの IP か分からなくても、答えは変わらない
 	for _, c := range [][2]string{{"ACCEPT", "unsure"}, {"DROP", "DROP"}} {
 		p := &schema.FirewallPath{Unseen: "10.1.0.9", Stages: []schema.FirewallStage{{Result: c[0]}}}

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 // 回線の種類。確かさは Inbound（着信の確認）と合わせて読む。
@@ -132,7 +134,7 @@ func samples(ctx context.Context, o Options) (out []mapped) {
 					_ = c.SetReadDeadline(time.Now().Add(time.Second))
 					if k, err := c.Read(b); err == nil {
 						if a, err := parseSTUN(b[:k], id); err == nil {
-							r = result{mapped{uint16(c.LocalAddr().(*net.UDPAddr).Port), a}, true}
+							r = result{mapped{c.LocalAddr().(*net.UDPAddr).AddrPort().Port(), a}, true}
 							return
 						}
 					}
@@ -173,7 +175,7 @@ func hop(src netip.Addr, ttl int) string {
 	if unix.Sendto(fd, make([]byte, 8), 0, &unix.SockaddrInet4{Port: 33434 + ttl, Addr: [4]byte{1, 1, 1, 1}}) != nil {
 		return ""
 	}
-	if n, _ := unix.Poll([]unix.PollFd{{Fd: int32(fd)}}, 1200); n < 1 {
+	if n, _ := unix.Poll([]unix.PollFd{{Fd: num.I32(fd)}}, 1200); n < 1 {
 		return ""
 	}
 	oob := make([]byte, 512)

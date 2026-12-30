@@ -53,6 +53,16 @@ if [ "$1" = configure ]; then
   getent group bridgedeck >/dev/null || groupadd --system bridgedeck
   systemctl daemon-reload || true
   if [ -f /etc/bridgedeck/created ]; then
+    # 0.3.1 までは、このグループがなかった。すでにあれば（クラスタの別のノードが作った分など）、作ったものには数えない
+    if ! grep -q '^group:bridgedeck-view:' /etc/pve/user.cfg; then
+      if pveum group add bridgedeck-view --comment "Can open Bridgedeck"; then
+        echo group:bridgedeck-view >> /etc/bridgedeck/created
+        echo "New in 0.3.2: only root@pam and members of the PVE groups bridgedeck-view, bridgedeck-capture or bridgedeck-block can open Bridgedeck."
+        echo "To allow another user: pveum user modify <user> --append --groups bridgedeck-view"
+      else
+        echo "Could not create the PVE group bridgedeck-view. Until you create it (pveum group add bridgedeck-view), only root@pam and members of bridgedeck-capture or bridgedeck-block can open Bridgedeck." >&2
+      fi
+    fi
     if systemctl is-active -q bridgedeck.service; then systemctl restart bridgedeck.service || true; fi
   else
     echo "Next, run: bridgedeck setup"

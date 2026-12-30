@@ -23,7 +23,9 @@ import (
 	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/nic"
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 //go:embed block.bpf.o
@@ -46,6 +48,7 @@ type Engine struct {
 	links map[int]*attached
 	rules map[ID]Rule
 	path  string // 規則を残すファイル
+	late  bool   // 外したことを、まだファイルに書けていない
 	now   func() time.Time
 }
 
@@ -118,7 +121,7 @@ func New(dir string) (*Engine, error) {
 }
 
 func load(path string) (l []Rule, err error) {
-	b, err := os.ReadFile(path)
+	b, err := files.Read(filepath.Dir(path), filepath.Base(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -151,7 +154,7 @@ func keyOf(id ID) (k rawKey, err error) {
 	if err != nil {
 		return k, err
 	}
-	return rawKey{Bits: 32 + uint32(p.Bits()), Scope: uint32(id.VMID), IP: p.Addr().As4()}, nil
+	return rawKey{Bits: 32 + num.U32(p.Bits()), Scope: num.U32(id.VMID), IP: p.Addr().As4()}, nil
 }
 
 func (e *Engine) put(r Rule) error {
@@ -168,7 +171,7 @@ func (e *Engine) put(r Rule) error {
 		if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
 			return err
 		}
-		v.Until = uint64(ts.Nano() + int64(time.Unix(r.Until, 0).Sub(e.now())))
+		v.Until = max(num.U64(ts.Nano()+int64(time.Unix(r.Until, 0).Sub(e.now()))), 1) // 0 は「期限なし」の意味なので、過ぎていても 0 にしない
 	}
 	if err := e.coll.Maps["bk_deny"].Put(k, v); err != nil {
 		return err
@@ -196,7 +199,28 @@ func (e *Engine) Add(r Rule) error {
 	if err := e.put(r); err != nil {
 		return err
 	}
-	return e.save()
+	if err := e.save(); err != nil { // 残せないなら、止めるのもやめる。「失敗」と答えたのに止まっている、を作らない
+		if ok {
+			old.Hits = r.Hits
+			return errors.Join(errors.New("cannot save the rule, so nothing was changed"), err, e.put(old))
+		}
+		return errors.Join(errors.New("cannot save the rule, so nothing was blocked"), err, e.drop(r.ID()))
+	}
+	e.late = false
+	return nil
+}
+
+// drop は、規則を 1 つ、eBPF の表から外す。e.mu を持って呼ぶ
+func (e *Engine) drop(id ID) error {
+	k, err := keyOf(id)
+	if err == nil {
+		err = e.coll.Maps["bk_deny"].Delete(k)
+	}
+	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return err
+	}
+	delete(e.rules, id)
+	return nil
 }
 
 // Remove は、match に合うものを外し、外したものを返す。
@@ -209,20 +233,29 @@ func (e *Engine) Remove(match func(Rule) bool) ([]Rule, error) {
 			continue
 		}
 		r.Hits = e.hits(r)
-		k, err := keyOf(id)
-		if err == nil {
-			err = e.coll.Maps["bk_deny"].Delete(k)
-		}
-		if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		if err := e.drop(id); err != nil {
 			return out, err
 		}
-		delete(e.rules, id)
 		out = append(out, r)
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
-	return out, e.save()
+	err := e.save()
+	e.late = err != nil
+	if err != nil {
+		err = errors.Join(errors.New("removed, but cannot save; will try again"), err)
+	}
+	return out, err
+}
+
+// Retry は、書けていなかった分をもう一度書く。書かないまま起動し直すと、外した規則が戻ってしまう。
+func (e *Engine) Retry() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.late {
+		e.late = e.save() != nil
+	}
 }
 
 func (e *Engine) hits(r Rule) uint64 {
@@ -259,8 +292,8 @@ func (e *Engine) Sync(want []nic.NIC) {
 	nics := e.coll.Maps["bk_nics"]
 	for i, a := range e.links {
 		if !slices.ContainsFunc(want, func(n nic.NIC) bool { return n.Index == i && n.Name == a.name }) {
-			a.l.Close()
-			_ = nics.Delete(uint32(i))
+			_ = a.l.Close()
+			_ = nics.Delete(num.U32(i))
 			delete(e.links, i)
 			log.Printf("detach %s", a.name)
 		}
@@ -269,7 +302,7 @@ func (e *Engine) Sync(want []nic.NIC) {
 		if _, ok := e.links[n.Index]; ok {
 			continue
 		}
-		if err := nics.Put(uint32(n.Index), rawNIC{VMID: uint32(n.VMID)}); err != nil {
+		if err := nics.Put(num.U32(n.Index), rawNIC{VMID: num.U32(n.VMID)}); err != nil {
 			log.Printf("attach %s: NG %v", n.Name, err)
 			continue
 		}
@@ -296,13 +329,13 @@ func (e *Engine) learn(i int) {
 	}
 	n := len(a.macs)
 	for _, m := range macs {
-		if !a.macs[m] && len(a.macs) < 64 && e.coll.Maps["bk_macs"].Put(rawMAC{Ifindex: uint32(i), MAC: m}, uint8(1)) == nil {
+		if !a.macs[m] && len(a.macs) < 64 && e.coll.Maps["bk_macs"].Put(rawMAC{Ifindex: num.U32(i), MAC: m}, uint8(1)) == nil {
 			a.macs[m] = true
 		}
 	}
 	a.again(len(a.macs) != n, e.now())
 	if len(a.macs) != n {
-		_ = e.coll.Maps["bk_nics"].Put(uint32(i), rawNIC{uint32(a.vmid), uint32(len(a.macs))})
+		_ = e.coll.Maps["bk_nics"].Put(num.U32(i), rawNIC{num.U32(a.vmid), num.U32(len(a.macs))})
 	}
 }
 
@@ -334,7 +367,7 @@ func (e *Engine) Close() {
 		log.Print("saving rules: ", err)
 	}
 	for _, a := range e.links {
-		a.l.Close()
+		_ = a.l.Close()
 	}
 	e.coll.Close()
 }

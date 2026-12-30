@@ -11,12 +11,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/zelogx/bridgedeck/internal/files"
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -33,7 +34,7 @@ var kinds = map[byte]string{unix.RTN_UNICAST: "", unix.RTN_BLACKHOLE: "blackhole
 
 // Read は、いまの経路を返す。ホスト自身のアドレスやマルチキャストの分は除く。
 func Read() (schema.Routing, error) {
-	r := schema.Routing{Routes: []schema.Route{}, Forward4: on("/proc/sys/net/ipv4/ip_forward"), Forward6: on("/proc/sys/net/ipv6/conf/all/forwarding")}
+	r := schema.Routing{Routes: []schema.Route{}, Forward4: on("ipv4/ip_forward"), Forward6: on("ipv6/conf/all/forwarding")}
 	names := map[int]string{}
 	l, err := net.Interfaces()
 	if err != nil {
@@ -63,9 +64,9 @@ func Read() (schema.Routing, error) {
 			return r, err
 		}
 	}
-	r.On4 = each(r.Routes, r.Forward4, "/proc/sys/net/ipv4/conf/", "/forwarding")
+	r.On4 = each(r.Routes, r.Forward4, "ipv4/conf/", "/forwarding")
 	if !r.Forward6 { // IPv6 は全体の設定が先。0 のときだけ、NIC ごとの force_forwarding（6.17 から）が効く
-		r.On6 = each(r.Routes, false, "/proc/sys/net/ipv6/conf/", "/force_forwarding")
+		r.On6 = each(r.Routes, false, "ipv6/conf/", "/force_forwarding")
 	}
 	order(&r)
 	return r, nil
@@ -92,7 +93,7 @@ func each(l []schema.Route, all bool, dir, file string) (out []string) {
 }
 
 func on(file string) bool {
-	b, _ := os.ReadFile(file)
+	b, _ := files.Read("/proc/sys/net", file)
 	s := strings.TrimSpace(string(b))
 	return s != "" && s != "0"
 }
@@ -126,7 +127,7 @@ func dump(ask, want uint16, family byte, each func([]byte)) error {
 		return err
 	}
 	req := make([]byte, unix.NLMSG_HDRLEN+rtmsgLen)
-	binary.NativeEndian.PutUint32(req, uint32(len(req)))
+	binary.NativeEndian.PutUint32(req, num.U32(len(req)))
 	binary.NativeEndian.PutUint16(req[4:], ask)
 	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
 	req[unix.NLMSG_HDRLEN] = family
@@ -160,7 +161,7 @@ func parse(b []byte, want uint16, each func([]byte)) (done bool, err error) {
 			return true, nil
 		case unix.NLMSG_ERROR:
 			if len(m) >= 4 {
-				return true, fmt.Errorf("reading routes: %w", unix.Errno(-int32(binary.NativeEndian.Uint32(m))))
+				return true, fmt.Errorf("reading routes: %w", unix.Errno(-binary.NativeEndian.Uint32(m)))
 			}
 			return true, fmt.Errorf("reading routes: bad message")
 		case want:

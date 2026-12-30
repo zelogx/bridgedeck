@@ -25,7 +25,7 @@ startLang();
 const model = new Model();
 initBlock(model);
 const NET = "net"; // 一覧で、外を回った区間を表す印
-let dnsOn = false, collector = false, linked = false, received = false, mismatch = false;
+let dnsOn = false, collector = false, linked = false, received = false, mismatch = false, storage = ""; // storage: 保存先の様子。low か failed なら知らせる
 
 export function rate(bps: number): string {
   for (const [k, u] of [[1e9, "Gbps"], [1e6, "Mbps"], [1e3, "kbps"]] as [number, string][]) {
@@ -66,8 +66,12 @@ function status(): void {
     : !linked ? [T("Bridgedeck につなぎ直しています"), false]
     : !collector ? [T("collector の起動を待っています"), false]
     : clock.paused ? [T`${stopped} で停止中`, true]
+    : storage === "failed" ? [T("記録を保存できません"), false]
+    : storage ? [T("ディスクの空きがわずかです"), false]
     : [T("受信中"), true];
   $("status").textContent = text as string;
+  $("status").title = storage === "failed" ? T("Proxmox VE のホストのディスクに書けません。空きを確かめてください。書けるようになると、1 分ほどで保存し直して、この表示は消えます")
+    : storage ? T("Proxmox VE のホストのディスクの空きが 100 MB を切りました。いっぱいになると、記録・キャプチャ・ブロックを保存できません") : "";
   $("status").className = !ok ? "ng" : clock.paused ? "held" : "ok";
 }
 
@@ -646,8 +650,8 @@ const LIVE = new Set(["session.status", "hub.status", "dns_names.status", "captu
 function take(e: Msg, now: number): void {
   if (e.node) { $("node").textContent = e.node; setNode(e.node); }
   if (e.type === "hub.status") {
-    const s = e.data as { collector: boolean; version?: string };
-    collector = s.collector; $("version").textContent = s.version ? `Bridgedeck ${s.version}` : "Bridgedeck";
+    const s = e.data as { collector: boolean; version?: string; storage?: string };
+    collector = s.collector; storage = s.storage ?? ""; $("version").textContent = s.version ? `Bridgedeck ${s.version}` : "Bridgedeck";
     // 公開版は v0.2.0、試作の版（0.3.0~git…）は v0.3.0-dev。重ねると全体が出る
     const [num, dev] = (s.version ?? "").split("~"); $("ver").textContent = /^\d/.test(num) ? `v${num}${dev ? "-dev" : ""}` : num; $("ver").title = s.version ?? "";
     if (!collector) { dnsOn = false; model.forgetDns(); }
@@ -701,7 +705,7 @@ async function connect(wait: number, why = ""): Promise<void> {
   ws.onopen = () => { linked = true; wait = 1000; status(); };
   ws.onclose = e => {
     linked = collector = false; status();
-    setTimeout(() => connect(Math.min(wait * 2, 8000), e.code === 4001 ? T("ログアウトしました。続けるには、もう一度ログインしてください") : ""), e.code === 4001 ? 0 : wait);
+    setTimeout(() => connect(Math.min(wait * 2, 8000), e.code === 4001 ? T("ログアウトしました。続けるには、もう一度ログインしてください") : ""), e.code === 4001 ? 300 : wait); // 300: 別のタブでのログインなら、新しい Cookie が先に届くように
   };
   ws.onmessage = m => {
     const e = JSON.parse(m.data as string) as Msg;

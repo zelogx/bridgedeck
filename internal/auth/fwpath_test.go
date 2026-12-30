@@ -39,7 +39,7 @@ func mslRules() map[string]string {
 
 func TestFirewallPath(t *testing.T) {
 	data := mslRules()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, ok := data[strings.TrimPrefix(r.URL.Path, "/api2/json")]
 		if !ok {
 			w.WriteHeader(500)
@@ -48,7 +48,7 @@ func TestFirewallPath(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":` + b + `}`))
 	}))
 	defer srv.Close()
-	p := &PVE{base: srv.URL}
+	p := against(srv)
 	nics := []schema.NetworkNIC{{VMID: 1, NIC: "net0", Host: "tap1i0", Bridge: "vnetpj01", IPs: []string{"10.1.0.2"}}, {VMID: 2, NIC: "net0", Host: "veth2i0", Bridge: "vnetpj02", IPs: []string{"10.2.0.2"}}, {VMID: 1, NIC: "net1", Host: "tap1i1", Bridge: "vnetpj01", IPs: []string{"10.1.0.3"}}}
 	ask := func(from, to, proto string, port uint16, routed, known bool) *schema.FirewallPath {
 		t.Helper()

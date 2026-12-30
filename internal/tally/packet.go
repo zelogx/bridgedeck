@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -50,7 +51,7 @@ func tool(s schema.SYN, mine []string) string {
 		if s.Seq == ip {
 			return "mirai" // SEQ が宛先の IP
 		}
-		if s.ID == uint16(ip^uint32(s.Dport)^s.Seq) {
+		if s.ID == num.Low16(ip^uint32(s.Dport)^s.Seq) {
 			return "masscan" // IP の ID が、宛先・ポート・SEQ の XOR
 		}
 	}

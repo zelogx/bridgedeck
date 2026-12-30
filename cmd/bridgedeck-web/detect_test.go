@@ -48,7 +48,7 @@ func TestDetect(t *testing.T) {
 			Type string
 			Data schema.Events
 		}
-		if json.Unmarshal(<-ch, &m); m.Type == "events.snapshot" {
+		if _ = json.Unmarshal(<-ch, &m); m.Type == "events.snapshot" {
 			if len(m.Data.Events) != 5 {
 				t.Fatal(m)
 			}

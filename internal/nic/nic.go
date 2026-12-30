@@ -130,7 +130,7 @@ func Watch(ch chan<- struct{}) error {
 		return fmt.Errorf("netlink: %w", err)
 	}
 	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: unix.RTMGRP_LINK}); err != nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 		return fmt.Errorf("netlink bind: %w", err)
 	}
 	go func() {

@@ -6,12 +6,12 @@ package main
 import (
 	"context"
 	"log"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/guests"
 	"github.com/zelogx/bridgedeck/internal/record"
 )
@@ -35,16 +35,21 @@ func (h *hub) listening(now time.Time) []byte {
 	return b
 }
 
-func (h *hub) saveRecord(dir string) {
+func (h *hub) saveRecord(dir string) error {
 	h.mu.Lock()
 	b, err := h.record.Encode()
 	h.mu.Unlock()
 	if err == nil && b != nil {
-		err = record.Write(dir, b)
+		if err = record.Write(dir, b); err != nil {
+			h.mu.Lock()
+			h.record.Unsaved()
+			h.mu.Unlock()
+		}
 	}
 	if err != nil {
 		log.Print("saving the record of guests: ", err)
 	}
+	return err
 }
 
 // countHours は、ゲストごとの通信量と CPU 時間を数え続ける。
@@ -72,7 +77,7 @@ func counters(nic string) (rx, tx uint64, ok bool) {
 		return 0, 0, false
 	}
 	read := func(f string) uint64 {
-		b, err := os.ReadFile(filepath.Join("/sys/class/net", nic, "statistics", f))
+		b, err := files.Read(filepath.Join("/sys/class/net", nic, "statistics"), f)
 		if err != nil {
 			ok = false
 			return 0

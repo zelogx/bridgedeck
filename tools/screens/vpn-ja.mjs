@@ -3,7 +3,7 @@
 // VPN の利用者をたどる、日本語の動く画面を作る。使い方: AT=x,y node vpn-ja.mjs 出力先（AT なしは、位置を見るための 1 枚だけ）
 // 動く画面は、画面の時計を少しずつ進めて 1 枚ずつ撮り、ffmpeg で animated WebP にする
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
@@ -14,9 +14,12 @@ import { cpu, diagnosis, flows, hello, host, sources } from "./vpn-scene.mjs";
 const OUT = process.argv[2] ?? "assets", ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../cmd/bridgedeck-web/static"), FPS = 12;
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
 mkdirSync(OUT, { recursive: true });
+// 配るのは、始めるときに見つけた static の中のファイルだけ。要求の文字列でファイルを開かない
+const FILES = new Map(readdirSync(ROOT, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).map(f => [f.slice(ROOT.length).replaceAll("\\", "/"), f]));
 const server = createServer((q, r) => {
-  const p = q.url === "/" ? "/index.html" : q.url;
-  try { const b = readFileSync(join(ROOT, p)); r.setHeader("Content-Type", TYPES[extname(p)] ?? "text/plain"); r.end(b); } catch { r.statusCode = 404; r.end(); }
+  const f = FILES.get(q.url === "/" ? "/index.html" : q.url);
+  if (!f) { r.statusCode = 404; r.end(); return; }
+  r.setHeader("Content-Type", TYPES[extname(f)] ?? "text/plain"); r.end(readFileSync(f));
 }).listen(0, "127.0.0.1");
 await new Promise(f => server.once("listening", f));
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });

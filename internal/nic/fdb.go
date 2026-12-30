@@ -4,11 +4,13 @@
 package nic
 
 import (
+	"encoding/binary"
 	"errors"
 	"syscall"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 // LearnedMACs は、ブリッジが NIC（ifindex）の先に見つけた MAC を返す。
@@ -23,8 +25,7 @@ func LearnedMACs(index int) ([][6]byte, error) {
 		if m.Header.Type != unix.RTM_NEWNEIGH || len(m.Data) < unix.SizeofNdMsg {
 			continue
 		}
-		nd := (*unix.NdMsg)(unsafe.Pointer(&m.Data[0]))
-		if int(nd.Ifindex) != index || nd.State&unix.NUD_PERMANENT != 0 {
+		if int(binary.NativeEndian.Uint32(m.Data[4:])) != index || binary.NativeEndian.Uint16(m.Data[8:])&unix.NUD_PERMANENT != 0 {
 			continue
 		}
 		if mac, ok := lladdr(m.Data[unix.SizeofNdMsg:]); ok {
@@ -50,10 +51,13 @@ func dumpFDB(index int) ([]syscall.NetlinkMessage, error) {
 		return nil, err
 	}
 	req := make([]byte, unix.SizeofNlMsghdr+unix.SizeofNdMsg)
-	*(*unix.NlMsghdr)(unsafe.Pointer(&req[0])) = unix.NlMsghdr{
-		Len: uint32(len(req)), Type: unix.RTM_GETNEIGH, Flags: unix.NLM_F_REQUEST | unix.NLM_F_DUMP, Seq: 1,
-	}
-	*(*unix.NdMsg)(unsafe.Pointer(&req[unix.SizeofNlMsghdr])) = unix.NdMsg{Family: unix.AF_BRIDGE, Ifindex: int32(index)}
+	binary.NativeEndian.PutUint32(req, num.U32(len(req)))
+	binary.NativeEndian.PutUint16(req[4:], unix.RTM_GETNEIGH)
+	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint32(req[8:], 1) // seq
+	nd := req[unix.SizeofNlMsghdr:]           // struct ndmsg: family、ifindex（4）、state（8）
+	nd[0] = unix.AF_BRIDGE
+	binary.NativeEndian.PutUint32(nd[4:], num.U32(index))
 	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}
@@ -85,12 +89,11 @@ func dumpFDB(index int) ([]syscall.NetlinkMessage, error) {
 
 func lladdr(attrs []byte) (mac [6]byte, ok bool) {
 	for len(attrs) >= unix.SizeofRtAttr {
-		a := (*unix.RtAttr)(unsafe.Pointer(&attrs[0]))
-		n := int(a.Len)
+		n, typ := int(binary.NativeEndian.Uint16(attrs)), binary.NativeEndian.Uint16(attrs[2:])
 		if n < unix.SizeofRtAttr || n > len(attrs) {
 			return mac, false
 		}
-		if a.Type == unix.NDA_LLADDR && n == unix.SizeofRtAttr+6 {
+		if typ == unix.NDA_LLADDR && n == unix.SizeofRtAttr+6 {
 			copy(mac[:], attrs[unix.SizeofRtAttr:n])
 			return mac, true
 		}

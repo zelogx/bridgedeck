@@ -16,6 +16,8 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 const (
@@ -117,9 +119,12 @@ const (
 )
 
 func WriteFrame(w io.Writer, kind byte, b []byte) error {
-	h := make([]byte, 5, 5+len(b))
+	if len(b) > maxFrame {
+		return errors.New("frame too large")
+	}
+	h := make([]byte, 5)
 	h[0] = kind
-	binary.BigEndian.PutUint32(h[1:], uint32(len(b)))
+	binary.BigEndian.PutUint32(h[1:], num.U32(len(b)))
 	_, err := w.Write(append(h, b...))
 	return err
 }
@@ -175,7 +180,7 @@ func Copy(r io.Reader, headers bool, emit func([]byte) error) error {
 		if headers {
 			k := HeaderLen(p[packetHeader:])
 			p = p[:packetHeader+k]
-			binary.LittleEndian.PutUint32(p[8:], uint32(k))
+			binary.LittleEndian.PutUint32(p[8:], num.U32(k))
 		}
 		if err := emit(p); err != nil {
 			return err

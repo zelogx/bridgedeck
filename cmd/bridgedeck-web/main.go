@@ -39,6 +39,7 @@ import (
 	"github.com/zelogx/bridgedeck/internal/events"
 	"github.com/zelogx/bridgedeck/internal/exits"
 	"github.com/zelogx/bridgedeck/internal/feed"
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/geo"
 	"github.com/zelogx/bridgedeck/internal/guests"
 	"github.com/zelogx/bridgedeck/internal/line"
@@ -63,6 +64,7 @@ type hub struct {
 	conns    *connections  // nil なら、AI のアプリからの接続はなし
 	hosts    []string      // 開いてよいホスト名（ループバックのほかに）
 	status   []byte
+	storage  string            // 保存先の様子。schema.HubStatus の Storage
 	nics     []byte            // 最後の nics.snapshot
 	owners   []byte            // 最後の neighbors.learned
 	learned  []schema.Neighbor // その中身
@@ -359,9 +361,9 @@ func (h *hub) setPublic(l []schema.Exit) {
 }
 
 func (h *hub) setStatus(up bool) {
-	b := envelope("hub.status", schema.HubStatus{Collector: up, Version: version.V})
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	b := envelope("hub.status", schema.HubStatus{Collector: up, Version: version.V, Storage: h.storage})
 	h.status, h.up = b, up
 	if !up {
 		h.diag.Reset(time.Now())
@@ -498,7 +500,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	ch, ok := h.join(s)
 	if !ok {
-		c.Close(websocket.StatusTryAgainLater, "too many clients")
+		_ = c.Close(websocket.StatusTryAgainLater, "too many clients")
 		return
 	}
 	defer h.leave(ch)
@@ -508,11 +510,11 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-s.Done:
-			c.Close(4001, "session ended")
+			_ = c.Close(4001, "session ended")
 			return
 		case b, ok := <-ch:
 			if !ok {
-				c.Close(websocket.StatusTryAgainLater, "slow client")
+				_ = c.Close(websocket.StatusTryAgainLater, "slow client")
 				return
 			}
 			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -542,13 +544,13 @@ func (h *hub) audit(r *http.Request, op, target string) {
 // view は、見る権限を確かめる。すべてのデータと操作は、これか operate を通す。
 func (h *hub) view(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s, ok := r.Context().Value(sessionKey{}).(*auth.Session) // root だけのソケットでは、先に入っている
-		if !ok {
-			if h.auth == nil {
-				s = local
-			} else if s = h.auth.Find(r); s == nil {
-				http.Error(w, "please log in", http.StatusUnauthorized)
-				return
+		if _, ok := r.Context().Value(sessionKey{}).(*auth.Session); !ok { // root だけのソケットでは、先に入っている
+			s := local
+			if h.auth != nil {
+				if s = h.auth.Find(r); s == nil {
+					http.Error(w, "please log in", http.StatusUnauthorized)
+					return
+				}
 			}
 			r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, s))
 		}
@@ -574,7 +576,10 @@ func (h *hub) block(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *hub) only(can func(*auth.Session) bool, next http.HandlerFunc) http.HandlerFunc {
 	return h.view(func(w http.ResponseWriter, r *http.Request) {
-		if s := who(r); !can(s) || h.auth != nil && s.Info().Login && !h.auth.Fresh(s) {
+		if s := who(r); s.Staying() {
+			http.Error(w, "this page is kept open for viewing only. Please log out and log in again", http.StatusForbidden)
+			return
+		} else if !can(s) || h.auth != nil && s.Info().Login && !h.auth.Fresh(s) {
 			h.audit(r, "operation refused", r.Method+" "+r.URL.Path)
 			http.Error(w, "you do not have permission for this operation", http.StatusForbidden)
 			return
@@ -648,6 +653,9 @@ func guard(hosts []string, next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("X-Frame-Options", "DENY") // frame-ancestors を知らない古いブラウザのため
+		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
@@ -865,8 +873,34 @@ func inside(ip netip.Addr, l []schema.Bridge, r *schema.Routing) bool {
 	return r != nil && slices.ContainsFunc(r.Routes, func(x schema.Route) bool {
 		p, err := netip.ParsePrefix(x.To)
 		return err == nil && x.Via == "" && x.Kind == "" && p.Bits() > 0 && p.Contains(ip) &&
-			slices.ContainsFunc(l, func(b schema.Bridge) bool { return b.Name == x.Dev && len(b.Uplinks) == 0 && b.Type == "linux-bridge" })
+			closed(x.Dev, l)
 	})
+}
+
+// unseen は、ゲストの網の中なのに、だれの IP か分からないほう。なければ空。
+func unseen(from, to netip.Addr, at func(netip.Addr) string, l []schema.Bridge, r *schema.Routing) (out string) {
+	for _, e := range [][2]netip.Addr{{from, to}, {to, from}} {
+		if ip, other := e[0], e[1]; at(ip) == "" && (inside(ip, l, r) || closed(at(other), l) && near(ip, other)) {
+			out = ip.String()
+		}
+	}
+	return out
+}
+
+// closed は、外に出口（物理 NIC など）のないブリッジか。そこにいるのは、このホストのゲストだけ。
+func closed(name string, l []schema.Bridge) bool {
+	return slices.ContainsFunc(l, func(b schema.Bridge) bool { return b.Name == name && len(b.Uplinks) == 0 && b.Type == "linux-bridge" })
+}
+
+// near は、同じ網と見てよいほど近い IP か。ホストの経路がないブリッジでは、網の広さが分からないので、よくある広さで見る。
+// 広く見すぎても、「通る」が「分からない」になるだけ。
+func near(a, b netip.Addr) bool {
+	bits := 24
+	if a.Is6() {
+		bits = 64
+	}
+	p, err := a.Prefix(bits)
+	return err == nil && p.Contains(b)
 }
 
 // firewallPath は、?from= から ?to= への新しい接続に、当てはまる FW のルールだけを返す。
@@ -908,11 +942,7 @@ func (h *hub) path(r *http.Request) (*schema.FirewallPath, int, error) {
 		}
 		return ""
 	}
-	for _, ip := range []netip.Addr{x.From, x.To} {
-		if at(ip) == "" && inside(ip, bridges, routing) {
-			x.Unseen = ip.String()
-		}
-	}
+	x.Unseen = unseen(x.From, x.To, at, bridges, routing)
 	if b := at(x.From); b != "" {
 		x.Routed, x.Known = diagnose.HostRoutes(x.From, b, x.To, routing)
 	} else {
@@ -1041,6 +1071,18 @@ func (h *hub) localHandler() http.Handler {
 }
 
 // roleChanged は、キャプチャできるかが変わった人の画面に知らせる。
+// open は、その人の画面が、1 つでも開いているか。
+func (h *hub) open(s *auth.Session) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, x := range h.browsers {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *hub) roleChanged(s *auth.Session) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1049,6 +1091,14 @@ func (h *hub) roleChanged(s *auth.Session) {
 	h.sendTo(h.captureStatus(s), only)
 	h.sendTo(h.blockStatus(s), only)
 	h.sendTo(h.aiCalls(s), only)
+}
+
+// tlsConfig は、TLS 1.2 では AEAD の方式だけを受け付ける（CBC を使う古い方式を断る）。TLS 1.3 は、もともと AEAD だけ。
+func tlsConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, CipherSuites: []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	}}
 }
 
 func newHandler(h *hub) http.Handler {
@@ -1071,6 +1121,11 @@ func newHandler(h *hub) http.Handler {
 		mux.HandleFunc("POST /api/session/touch", h.view(func(w http.ResponseWriter, r *http.Request) {
 			h.auth.Touch(who(r))
 			w.WriteHeader(http.StatusNoContent)
+		}))
+		mux.HandleFunc("POST /api/session/stay", h.view(func(w http.ResponseWriter, r *http.Request) {
+			h.auth.Stay(who(r))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(who(r).Info())
 		}))
 		mux.HandleFunc("GET /api/audit", h.only(func(s *auth.Session) bool { return s.CanCapture() || s.CanBlock() }, h.auth.Records))
 	}
@@ -1140,21 +1195,21 @@ func main() {
 		if cert, err = tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")); err != nil {
 			log.Fatal("certificate: ", err)
 		}
-		name, err := os.ReadFile(filepath.Join(dir, "name"))
+		name, err := files.Read(dir, "name")
 		if err != nil {
 			log.Fatal("host name: ", err)
 		}
 		pve = p
 		h.auth, h.hosts = auth.New(p), strings.Fields(strings.ToLower(string(name)))
-		ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+		ca, err := files.Read(dir, "ca.pem")
 		if err != nil {
 			log.Fatal("certificate authority: ", err)
 		}
 		if h.conns, err = newConnections(*stateDir, string(ca), *guide); err != nil {
-			log.Fatal("AI connections: ", err)
+			log.Print("AI connections: ", err) // 接続なしで始める
 		}
 	}
-	save := func() {}
+	save := func() error { return nil }
 	if *stateDir != "" {
 		t, err := tally.Load(*stateDir, time.Now())
 		if err != nil {
@@ -1169,26 +1224,26 @@ func main() {
 				log.Print("record of detections: ", err)
 			}
 		}
-		save = func() {
+		save = func() error {
 			h.mu.Lock()
 			b, err := h.tally.Encode()
 			h.mu.Unlock()
 			if err == nil && b != nil {
-				err = tally.Write(*stateDir, b)
+				if err = tally.Write(*stateDir, b); err != nil {
+					h.mu.Lock()
+					h.tally.Unsaved()
+					h.mu.Unlock()
+				}
 			}
 			if err != nil {
 				log.Print("saving the record: ", err)
 			}
 			if *history {
-				h.saveRecord(*stateDir)
-				h.saveEvents(*stateDir)
+				err = errors.Join(err, h.saveRecord(*stateDir), h.saveEvents(*stateDir))
 			}
+			return err
 		}
-		go func() { // 書くのは 1 時間に 1 回と、終わるときだけ
-			for range time.Tick(time.Hour) {
-				save()
-			}
-		}()
+		go h.keepSaving(*stateDir, save, time.Tick(time.Minute))
 	}
 	if *geoDir != "" {
 		db, err := geo.Open(*geoDir)
@@ -1259,7 +1314,7 @@ func main() {
 	}
 
 	if h.auth != nil {
-		h.auth.OnRole = h.roleChanged
+		h.auth.OnRole, h.auth.Open = h.roleChanged, h.open
 		h.auth.Owners, h.auth.OnGone = h.makers, h.lostRights
 		if h.captures != nil {
 			h.auth.Owners = func() []string {
@@ -1286,22 +1341,22 @@ func main() {
 			}
 		}
 		go h.watchBlocks()
-	}
-	handler := newHandler(h)
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
-	fail := make(chan error, len(addrs)+2)
-	for _, a := range addrs {
-		ln, err := net.Listen("tcp", a)
-		if err != nil {
-			log.Fatal(err)
+		if pve != nil {
+			go h.watchRecreated(ctx, time.Minute, pve.Destroyed)
 		}
-		go func() {
-			if h.auth != nil {
-				fail <- srv.ServeTLS(ln, "", "")
-			} else {
-				fail <- srv.Serve(ln)
-			}
-		}()
+	}
+	handler := bodies(newHandler(h))
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, TLSConfig: tlsConfig(cert), ErrorLog: log.New(io.Discard, "", 0)}
+	fail := make(chan error, len(addrs)+2)
+	err = listenAll(ctx, addrs, 5*time.Second, func(a string) (net.Listener, error) { return net.Listen("tcp", a) }, func(ln net.Listener) {
+		if h.auth != nil {
+			fail <- srv.ServeTLS(ln, "", "")
+		} else {
+			fail <- srv.Serve(ln)
+		}
+	})
+	if err != nil {
+		log.Fatal(err)
 	}
 	private := func(path string) net.Listener {
 		_ = os.Remove(path)
@@ -1316,7 +1371,7 @@ func main() {
 	if *localSocket != "" {
 		ln := private(*localSocket)
 		go func() {
-			fail <- (&http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: h.localHandler()}).Serve(ln)
+			fail <- (&http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: bodies(h.localHandler())}).Serve(ln)
 		}()
 	}
 	if *rootSocket != "" {
@@ -1330,11 +1385,11 @@ func main() {
 	}
 	go func() {
 		<-ctx.Done()
-		srv.Close()
+		_ = srv.Close()
 	}()
 	log.Printf("listening on %s (login: %v)", *listen, h.auth != nil)
 	err = <-fail
-	save()
+	_ = save() // 失敗は、中で記録している
 	if err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

@@ -140,6 +140,7 @@ type Stopped struct {
 type HubStatus struct {
 	Collector bool   `json:"collector"`
 	Version   string `json:"version"`
+	Storage   string `json:"storage,omitempty"` // low: 保存先の空きが少ない / failed: 保存できなかった
 }
 
 // Request は、web から collector への要求（dns_names.set・bridges.set・macs.set・nft.get）。

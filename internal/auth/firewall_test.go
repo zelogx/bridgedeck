@@ -5,6 +5,7 @@ package auth
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,9 +16,20 @@ import (
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
+// against は、本物の代わりに s へ問い合わせる PVE
+func against(s *httptest.Server) *PVE {
+	tr := s.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.ServerName = "example.com" // httptest の証明書の名前
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", s.Listener.Addr().String())
+	}
+	return &PVE{c: http.Client{Transport: tr}}
+}
+
 func TestFirewall(t *testing.T) {
 	data := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("読むだけのはずが %s", r.Method)
 		}
@@ -29,7 +41,7 @@ func TestFirewall(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":` + d + `}`))
 	}))
 	defer srv.Close()
-	p := &PVE{base: srv.URL}
+	p := against(srv)
 	base := func() {
 		clear(data)
 		for _, x := range []string{"/cluster", "/nodes/n", "/nodes/n/qemu/110", "/nodes/n/lxc/111"} {
@@ -80,9 +92,9 @@ func TestFirewall(t *testing.T) {
 
 func TestMACs(t *testing.T) {
 	conf := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"data":` + conf + `}`)) }))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"data":` + conf + `}`)) }))
 	defer srv.Close()
-	p := &PVE{base: srv.URL}
+	p := against(srv)
 	conf = `{"net0":"virtio=02:00:00:AA:00:01,bridge=vmbr1,firewall=1","net12":"bridge=vmbr0,e1000=02:00:00:aa:00:02","name":"net0","net3":"bridge=x"}`
 	if m, err := p.MACs(context.Background(), "n", "tap", 1); err != nil || !reflect.DeepEqual(m, map[string]string{"0": "02:00:00:aa:00:01", "12": "02:00:00:aa:00:02"}) {
 		t.Error(m, err)
@@ -97,14 +109,14 @@ func TestMACs(t *testing.T) {
 }
 
 func TestVNets(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(map[string]string{
 			"/api2/json/cluster/sdn/zones": `{"data":[{"zone":"tenant","type":"vxlan","peers":"10.0.0.1"}]}`,
 			"/api2/json/cluster/sdn/vnets": `{"data":[{"vnet":"vnet1","zone":"tenant","type":"vnet","tag":5}]}`,
 		}[r.URL.Path]))
 	}))
 	defer srv.Close()
-	if m, err := (&PVE{base: srv.URL}).VNets(context.Background()); err != nil || m["vnet1"] != (Zone{"tenant", "vxlan"}) {
+	if m, err := against(srv).VNets(context.Background()); err != nil || m["vnet1"] != (Zone{"tenant", "vxlan"}) {
 		t.Error(m, err)
 	}
 }
@@ -115,7 +127,7 @@ func TestAddrs(t *testing.T) {
 		"/api2/json/nodes/n/lxc/1/interfaces": `[{"name":"lo","hwaddr":"00:00:00:00:00:00","ip-addresses":[{"ip-address":"127.0.0.1"}]},{"name":"eth0","hwaddr":"02:00:00:aa:00:01","inet":"192.0.2.1/24","ip-addresses":[{"ip-address":"192.0.2.1"},{"ip-address":"2001:db8::1"},{"ip-address":"fe80::1"}]},{"name":"eth1","hwaddr":"02:00:00:aa:00:02","inet":"192.0.2.9/24"},{"name":"docker0","hwaddr":"02:00:00:bb:00:01","ip-addresses":[{"ip-address":"172.17.0.1"}]}]`,
 		"/api2/json/nodes/n/qemu/2/config":    `{"net0":"virtio=02:00:00:AA:00:03","ipconfig0":"ip=192.0.2.5/24,gw=192.0.2.254","ipconfig1":"ip=dhcp,ip6=auto"}`,
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if data[r.URL.Path] == "" {
 			w.WriteHeader(500)
 			return
@@ -123,7 +135,7 @@ func TestAddrs(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":` + data[r.URL.Path] + `}`))
 	}))
 	defer srv.Close()
-	p := &PVE{base: srv.URL}
+	p := against(srv)
 	if m, err := p.Addrs(context.Background(), "n", "veth", 1); err != nil || !reflect.DeepEqual(m, map[string]NICAddr{"0": {IPs: []string{"192.0.2.1", "2001:db8::1"}, Gateway: "192.0.2.254"}, "1": {IPs: []string{"192.0.2.9"}}}) {
 		t.Error(m, err)
 	}

@@ -88,7 +88,7 @@ root で動くものは、2 つあります。
 - Bridgedeck 独自のユーザーはありません。`web` がパスワードを PVE の API に渡し、判断するのは PVE です。パスワードは保存せず、PVE が返すチケットも捨てます
 - ログインの失敗には上限があります。10 分間に、1 つの IP アドレスから 10 回、1 人のユーザーで 20 回までです。超えると、時間がたつまでログインを断ります
 - セッションの Cookie は、スクリプトから読めず、ほかのサイトからは送られません。1 時間使わないか、12 時間たつと終わります
-- 権限は、30 秒ごとに PVE に確かめ直します。画面を見るには、PVE のすべてを見られる権限が要ります。キャプチャとブロックには、それぞれ PVE のグループに入る必要があり、最初はだれも入っていません
+- 権限は、30 秒ごとに PVE に確かめ直します。画面を見るには、PVE のすべてを見られる権限と、グループ `bridgedeck-view` が要ります（`root@pam` は、はじめから見られます）。キャプチャとブロックには、それぞれ PVE のグループに入る必要があり、最初はだれも入っていません
 - 設定を読むために、`web` は専用の API トークンを使います。ロールは `PVEAuditor`（見るだけ）です
 
 ## もし乗っ取られたら
@@ -110,7 +110,7 @@ root で動くものは、2 つあります。
 
 | 知りたいこと | ファイル |
 | --- | --- |
-| 外に何を送るか | [`exits.go`](internal/exits/exits.go)（パブリック IP）、[`line.go`](internal/line/line.go)（STUN）、[`names.go`](internal/names/names.go)（逆引き）、[`packaging/bridgedeck`](packaging/bridgedeck)（国のデータ。`setup` のとき） |
+| 外に何を送るか | [`exits.go`](internal/exits/exits.go)（パブリック IP）、[`line.go`](internal/line/line.go)（STUN と、最初の数ホップ）、[`names.go`](internal/names/names.go)（逆引き）、[`packaging/bridgedeck`](packaging/bridgedeck)（国のデータ。`setup` のとき） |
 | カーネルの中で何をするか | [`flows.bpf.c`](bpf/flows.bpf.c)、[`dns.bpf.c`](bpf/dns.bpf.c)、[`block.bpf.c`](bpf/block.bpf.c)、[`parse.h`](bpf/parse.h) |
 | どう取り付けて、何を読むか | [`collector/main.go`](cmd/bridgedeck-collector/main.go)、[`flow.go`](internal/flow/flow.go) |
 | 特権のある部分に、何を頼めるか | [`feed.go`](internal/feed/feed.go) |
@@ -130,4 +130,5 @@ root で動くものは、2 つあります。
 
 - 数えた通信量を、同じ通信の tcpdump と突き合わせる
 - コードを変えるたびに、自動テストと、使っている部品の既知の弱点の検査を動かす
+- コードを変えてリリースするたびに、静的解析と、動かした画面への攻撃の検査を、複数の道具で行う
 - 権限を小さく分け、1 か所の間違いが、ほかに広がりにくくする

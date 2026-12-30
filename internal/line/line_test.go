@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +14,21 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
-func gen(s PortSet, n int, r *rand.Rand) (out []uint16) {
+// dice は、毎回同じ順に出る、試験用の数。秘密には使わない
+type dice uint64
+
+func (d *dice) Intn(n int) int {
+	*d = *d*6364136223846793005 + 1442695040888963407
+	return num.Int(uint64(*d>>33)) % n
+}
+
+func gen(s PortSet, n int, r *dice) (out []uint16) {
 	for len(out) < n {
-		if p := uint16(r.Intn(65536)); s.Has(p) && !slices.Contains(out, p) {
+		if p := num.U16(r.Intn(65536)); s.Has(p) && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
@@ -27,7 +36,7 @@ func gen(s PortSet, n int, r *rand.Rand) (out []uint16) {
 }
 
 func TestFindPortSet(t *testing.T) {
-	r := rand.New(rand.NewSource(1))
+	r := new(dice)
 	for _, c := range []struct {
 		s     PortSet
 		count int
@@ -50,7 +59,7 @@ func TestFindPortSet(t *testing.T) {
 	for range 3000 { // 制限のない回線を、制限ありと言わない
 		var l []uint16
 		for range 40 {
-			l = append(l, uint16(32768+r.Intn(28232))) // Linux の既定の範囲
+			l = append(l, num.U16(32768+r.Intn(28232))) // Linux の既定の範囲
 		}
 		if _, ok := FindPortSet(l); ok {
 			wrong++
@@ -65,7 +74,7 @@ func TestFindPortSet(t *testing.T) {
 }
 
 func TestJudge(t *testing.T) {
-	r := rand.New(rand.NewSource(2))
+	r := new(dice)
 	mk := func(ports []uint16, ips ...string) (l []mapped) {
 		for i, p := range ports {
 			l = append(l, mapped{p, netip.AddrPortFrom(netip.MustParseAddr(ips[i%len(ips)]), p)})
@@ -130,7 +139,7 @@ func TestProbe(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&q)
 			if r.URL.Path == "/api/v1/tcp_probe" && open {
 				if c, err := net.DialTimeout("tcp", (&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: q.Port}).String(), time.Second); err == nil {
-					c.Close()
+					_ = c.Close()
 				}
 			}
 			_, _ = w.Write([]byte(`{"token":"x","client_ip":"203.0.113.5"}`))

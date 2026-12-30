@@ -4,7 +4,7 @@
 // ログインと、だれとして使っているか。権限の判定はすべてサーバー側で行い、ここは見せ方だけ。
 import { locale, srv, T } from "./i18n";
 
-export interface Session { user: string; capture: boolean; block: boolean; login: boolean }
+export interface Session { user: string; capture: boolean; block: boolean; login: boolean; stay?: boolean }
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
 export let session: Session | null = null;
@@ -17,7 +17,9 @@ export function setSession(s: Session): void {
   $("me").hidden = !s.login;
   $("mename").textContent = T`${srv(s.user)}（${[s.capture && T("キャプチャ"), s.block && T("ブロック")].filter(Boolean).join(T("と")) ? T`${[s.capture && T("キャプチャ"), s.block && T("ブロック")].filter(Boolean).join(T("と"))}ができます` : T("見るだけ")}）`;
   // 名前は root のシェルに貼られるので、普通の文字だけのときに限って入れる
-  $("capguide").hidden = !s.login || s.capture;
+  $("capguide").hidden = !s.login || s.capture || !!s.stay;
+  $("staybox").hidden = !s.login;
+  ($("stay") as HTMLButtonElement).disabled = !!s.stay; $("stay").textContent = s.stay ? T("出しっぱなし中") : T("始める");
   $("capguide").querySelector("code")!.textContent = `pveum user modify ${/^\w[\w.+-]*@\w[\w.-]*$/.test(s.user) ? s.user : T("<ユーザー>")} --append --groups bridgedeck-capture`;
   $("audit").hidden = !(s.capture || s.block) || !s.login;
   $("dnsbox").hidden = !s.capture;
@@ -46,7 +48,11 @@ export async function ready(why = ""): Promise<boolean> {
   try {
     const r = await fetch("/api/session");
     if (r.status === 401) { void showLogin(why); return false; }
-    if (r.ok) { setSession(await r.json() as Session); $("login").hidden = true; }
+    if (r.ok) {
+      const s = await r.json() as Session;
+      if (session && session.user !== s.user) { location.reload(); return false; } // 別のタブで、ほかの人がログインした。前の人の分は消す
+      setSession(s); $("login").hidden = true;
+    }
   } catch { /* web が止まっている。呼んだ側がつなぎ直す */ }
   return true;
 }
@@ -68,6 +74,13 @@ $("loginform").addEventListener("submit", async e => {
     }
   } catch { $("loginerr").textContent = T("Bridgedeck につながりません"); }
   btn.disabled = false;
+});
+$("stay").addEventListener("click", async () => {
+  $("stayerr").textContent = "";
+  try {
+    const r = await post("/api/session/stay");
+    if (r.ok) setSession(await r.json() as Session); else $("stayerr").textContent = srv((await r.text()).trim());
+  } catch { $("stayerr").textContent = T("Bridgedeck につながりません"); }
 });
 $("logout").addEventListener("click", async () => { await post("/api/logout").catch(() => {}); location.reload(); }); // 覚えたデータも消す
 

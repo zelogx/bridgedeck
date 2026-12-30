@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -55,10 +56,10 @@ func (c *CPU) Read(now time.Time) []schema.GuestCPU {
 		g := schema.GuestCPU{VMID: id, Used: math.Round(float64(n.usec-l.usec)/float64(us)*1000) / 1000}
 		for _, p := range places { // VM と CT のどちらか、ある方が読める
 			dir := filepath.Join(c.root, p[0], strconv.Itoa(id)+p[1])
-			if w, ok := waiting(filepath.Join(dir, "cpu.pressure")); ok {
+			if w, ok := waiting(dir, "cpu.pressure"); ok {
 				g.WaitCPU = w
-				g.WaitIO, _ = waiting(filepath.Join(dir, "io.pressure"))
-				g.WaitMem, _ = waiting(filepath.Join(dir, "memory.pressure"))
+				g.WaitIO, _ = waiting(dir, "io.pressure")
+				g.WaitMem, _ = waiting(dir, "memory.pressure")
 				break
 			}
 		}
@@ -80,7 +81,7 @@ func Usage(root string) map[int]uint64 {
 			if !ok || err != nil || id <= 0 {
 				continue
 			}
-			if u, ok := usage(filepath.Join(root, p[0], d.Name(), "cpu.stat")); ok {
+			if u, ok := usage(filepath.Join(root, p[0], d.Name())); ok {
 				out[id] = u
 			}
 		}
@@ -88,8 +89,8 @@ func Usage(root string) map[int]uint64 {
 	return out
 }
 
-func usage(path string) (uint64, bool) {
-	b, err := os.ReadFile(path)
+func usage(dir string) (uint64, bool) {
+	b, err := files.Read(dir, "cpu.stat")
 	if err != nil {
 		return 0, false
 	}
@@ -103,8 +104,8 @@ func usage(path string) (uint64, bool) {
 }
 
 // waiting は、PSI の「some avg10」（1 つ以上の処理が待たされていた時間の割合）を読む。
-func waiting(path string) (float64, bool) {
-	b, err := os.ReadFile(path)
+func waiting(dir, name string) (float64, bool) {
+	b, err := files.Read(dir, name)
 	if err != nil {
 		return 0, false
 	}

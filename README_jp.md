@@ -119,15 +119,24 @@ ssh -L 8787:localhost:8787 root@<PVE の IP>
 
 | できること | 条件 |
 | --- | --- |
-| 見る | PVE のすべてを見られる権限（PVEAuditor など） |
-| キャプチャ | グループ `bridgedeck-capture` |
-| 相手を止める | グループ `bridgedeck-block`。先に `bridgedeck block enable` |
+| 見る | `root@pam`。ほかの人は、PVE のすべてを見られる権限（`/` への PVEAuditor など）と、グループ `bridgedeck-view` |
+| キャプチャ | グループ `bridgedeck-capture`（見ることもできる） |
+| 相手を止める | グループ `bridgedeck-block`（見ることもできる）。先に `bridgedeck block enable` |
 
 ```bash
-pveum user modify <ユーザー> --append --groups bridgedeck-capture
+pveum user modify <ユーザー> --append --groups bridgedeck-view      # 見る
+pveum user modify <ユーザー> --append --groups bridgedeck-capture   # キャプチャもする
 ```
 
+一部の VM やプールだけを任されたユーザー（テナントの管理者など）は、グループに入れても、ログインできません。図には、すべてのゲストとホストのネットワークが出るためです。キャプチャも、すべてのゲストが対象です。暗号化されていない通信は中身まで読めるので、ホストの root と同じくらい信頼できる人だけを、グループに入れてください。
+
 root も、このグループに入れるまではキャプチャできません。アンインストールするとグループも消えるので、入れ直したときは、もう一度加えてください。
+
+### 画面を出しっぱなしにする
+
+ログインは、1 時間さわらないか、12 時間たつと切れます。壁のモニターなどに出し続けるときは、右上の歯車（設定）の「画面を出しっぱなしにする」を押します。その画面は時間で切れなくなり、代わりに見るだけになります。元に戻すには、ログインし直します。
+
+Bridgedeck かブラウザを起動し直したときは、もう一度ログインして、押してください。
 
 ## 表示の言語
 
@@ -138,7 +147,7 @@ root も、このグループに入れるまではキャプチャできません
 既定では、次の問い合わせをします。`bridgedeck setup --local-only` か、`/etc/bridgedeck/bridgedeck.conf` の `WEB_OPTS` を空にすると、しません。
 
 - 自分のパブリック IP（Cloudflare）
-- 回線の種類（Cloudflare と Google の STUN サーバー）
+- 回線の種類。1 日 1 回（Cloudflare と Google の STUN サーバー）。外へ出る最初のルーターを知るために、1〜4 ホップで消える小さな UDP パケットも、traceroute のように 1.1.1.1 へ向けて 4 個送ります
 - 相手の名前の逆引き（このホストが使っている DNS サーバー）。相手の IP アドレスは、LAN の中のものも含めて、その DNS サーバーに伝わります
 
 国と運営元は、手元のデータ（DB-IP Lite）で調べるので、このために相手の IP を外に送ることはありません。データは、setup でたずねてから取ってきます。

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zelogx/bridgedeck/internal/capture"
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 const (
@@ -137,39 +138,39 @@ const (
 
 func (s *seqs) add(seq uint32, n uint32, probe bool) verdict {
 	end := seq + n
-	switch d := int32(seq - s.next); {
+	switch {
 	case !s.ok:
 		s.ok, s.next = true, end
 		return fresh
-	case d == 0:
+	case seq == s.next:
 		s.next = end
 		return fresh
-	case d > 0:
+	case num.After(seq, s.next):
 		if s.holes = append(s.holes, [2]uint32{s.next, seq}); len(s.holes) > maxHoles {
 			s.holes = s.holes[1:]
 		}
 		s.next = end
 		return fresh
-	case d == -1 && probe: // keep-alive
+	case seq+1 == s.next && probe: // keep-alive
 		return fresh
 	}
 	v := resent
 	var left [][2]uint32
 	for _, h := range s.holes {
-		if int32(end-h[0]) <= 0 || int32(h[1]-seq) <= 0 {
+		if !num.After(end, h[0]) || !num.After(h[1], seq) {
 			left = append(left, h)
 			continue
 		}
 		v = late
-		if int32(seq-h[0]) > 0 {
+		if num.After(seq, h[0]) {
 			left = append(left, [2]uint32{h[0], seq})
 		}
-		if int32(h[1]-end) > 0 {
+		if num.After(h[1], end) {
 			left = append(left, [2]uint32{end, h[1]})
 		}
 	}
 	s.holes = left
-	if int32(end-s.next) > 0 {
+	if num.After(end, s.next) {
 		s.next = end
 	}
 	return v
@@ -358,7 +359,7 @@ func (c *conv) tcp(at int64, b []byte, l4, ipEnd int, flags byte, fromA bool) {
 	case syn | ack:
 		c.waiting = false
 	}
-	size := uint32(n)
+	size := num.U32(n)
 	if flags&syn != 0 {
 		size++
 	}

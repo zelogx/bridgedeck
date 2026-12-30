@@ -9,13 +9,14 @@ package drops
 import (
 	"encoding/binary"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/zelogx/bridgedeck/internal/files"
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -48,7 +49,7 @@ func (r *Reader) Read(nics []schema.NIC) ([]schema.NICDrop, error) {
 			continue
 		}
 		p, seen := r.last[n.Name]
-		c := count{int(idx), tx, p.qdisc}
+		c := count{num.Int(idx), tx, p.qdisc}
 		if err == nil {
 			c.qdisc = q[c.index]
 		}
@@ -69,7 +70,7 @@ func (r *Reader) Read(nics []schema.NIC) ([]schema.NICDrop, error) {
 }
 
 func (r *Reader) number(nic, file string) (uint64, bool) {
-	b, err := os.ReadFile(filepath.Join(r.sys, nic, file))
+	b, err := files.Read(filepath.Join(r.sys, nic), file)
 	if err != nil {
 		return 0, false
 	}
@@ -96,7 +97,7 @@ func qdiscDrops() (map[int]uint32, error) {
 		return nil, err
 	}
 	req := make([]byte, unix.NLMSG_HDRLEN+tcmsgLen)
-	binary.NativeEndian.PutUint32(req, uint32(len(req)))
+	binary.NativeEndian.PutUint32(req, num.U32(len(req)))
 	binary.NativeEndian.PutUint16(req[4:], unix.RTM_GETQDISC)
 	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
 	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
@@ -131,13 +132,13 @@ func parse(b []byte, out map[int]uint32) (done bool, err error) {
 			return true, nil
 		case unix.NLMSG_ERROR:
 			if len(m) >= 4 {
-				return true, fmt.Errorf("reading qdiscs: %w", unix.Errno(-int32(binary.NativeEndian.Uint32(m))))
+				return true, fmt.Errorf("reading qdiscs: %w", unix.Errno(-binary.NativeEndian.Uint32(m)))
 			}
 			return true, fmt.Errorf("reading qdiscs: bad message")
 		case unix.RTM_NEWQDISC:
 			if len(m) >= tcmsgLen && binary.NativeEndian.Uint32(m[12:]) == parentRoot {
 				if q := attr(attr(m[tcmsgLen:], tcaStats2), tcaStatsQueue); len(q) >= 12 { // qlen, backlog, drops
-					out[int(int32(binary.NativeEndian.Uint32(m[4:])))] = binary.NativeEndian.Uint32(q[8:])
+					out[int(binary.NativeEndian.Uint32(m[4:]))] = binary.NativeEndian.Uint32(q[8:])
 				}
 			}
 		}

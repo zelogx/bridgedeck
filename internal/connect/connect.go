@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,8 @@ type Store struct {
 	late bool // 取り消しを、まだディスクに書けていない
 }
 
+// Load は、前回の続きから始める。壊れていれば、名前を変えて残し、接続なしで始める（err も返す）。
+// 前の接続はすべて使えなくなり、作り直しになる。取り消したものが戻ることはない。
 func Load(dir string) (*Store, error) {
 	s := &Store{now: time.Now}
 	if dir == "" {
@@ -58,9 +61,13 @@ func Load(dir string) (*Store, error) {
 		return s, nil
 	}
 	if err != nil {
-		return nil, err
+		return s, err
 	}
-	return s, json.Unmarshal(b, &s.list)
+	if err := json.Unmarshal(b, &s.list); err != nil {
+		s.list = nil
+		return s, errors.Join(fmt.Errorf("cannot read %s, starting without connections: %w", s.path, err), os.Rename(s.path, s.path+".bad"))
+	}
+	return s, nil
 }
 
 func (s *Store) save() error {
@@ -71,11 +78,16 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".connections-*") // 0600 でできる
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil { // 書き終えてから置き換える。停電で、空のファイルが残らないように
+		return err
+	}
+	return os.Rename(f.Name(), s.path)
 }
 
 func (s *Store) alive(c Conn) bool {

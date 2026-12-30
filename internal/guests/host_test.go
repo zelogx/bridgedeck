@@ -15,10 +15,10 @@ func TestHost(t *testing.T) {
 	root := t.TempDir()
 	put := func(name, s string) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, name), []byte(s), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(s), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

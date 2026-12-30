@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,9 +210,10 @@ func errText(err error) string {
 
 // tcpdump の最後の 1 行。なければ or
 func first1(s, or string) string {
-	l := strings.Split(strings.TrimSpace(s), "\n")
-	if t := strings.TrimSpace(l[len(l)-1]); t != "" {
-		return t
+	for _, l := range slices.Backward(strings.Split(s, "\n")) { // 最後の理由。「何個取った」の行と、始めたときの行は除く
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "tcpdump: ") && !strings.HasPrefix(l, "tcpdump: listening on ") {
+			return l
+		}
 	}
 	return or
 }

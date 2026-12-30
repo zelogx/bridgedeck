@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -33,8 +34,11 @@ const (
 
 // silent は、返事がないと言ってよいか。
 func (v askVal) silent(now uint64) bool {
-	age := time.Duration(now - v.Last)
-	return v.Answered < v.First && v.N >= askTimes && now >= v.Last && age >= askGrace && age <= askKeep
+	if now < v.Last {
+		return false
+	}
+	age := now - v.Last
+	return v.Answered < v.First && v.N >= askTimes && age >= uint64(askGrace) && age <= uint64(askKeep)
 }
 
 // Unanswered は、ゲストが ARP で聞いているのに、返事がない相手。
@@ -43,7 +47,7 @@ func (c *Collector) Unanswered() ([]schema.Unanswered, error) {
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &t); err != nil { // bpf_ktime_get_ns と同じ時計
 		return nil, err
 	}
-	now := uint64(t.Nano())
+	now := num.U64(t.Nano())
 	out := []schema.Unanswered{}
 	var k askKey
 	var v askVal

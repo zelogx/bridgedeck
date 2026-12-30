@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -49,7 +50,7 @@ func Read(sys, name string, ovs bool) schema.Bridge {
 }
 
 func read(dir, f string) string {
-	b, _ := os.ReadFile(filepath.Join(dir, f))
+	b, _ := files.Read(dir, f)
 	return strings.TrimSpace(string(b))
 }
 

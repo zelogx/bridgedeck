@@ -18,6 +18,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
+	"github.com/zelogx/bridgedeck/internal/num"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -201,7 +203,7 @@ func (t *Tally) syn(a netip.Addr, f schema.Flow, now time.Time, locate func(stri
 	}
 	s.Ports = ports
 	t.touch(a, f.Dport, s.Last, s.Country, s.Org, f.VMID)
-	t.scan(netOf(a), int(n))
+	t.scan(netOf(a), num.Int(n))
 	for _, c := range []*sums{&t.hour(now).sums, &t.st.Total} {
 		c.Syn += n
 		c.Countries[s.Country] += n
@@ -361,6 +363,9 @@ func (t *Tally) List(now time.Time, span string, country *string, top bool, n in
 
 func head[T any](l []T, n int) []T { return l[:min(n, len(l))] }
 
+// Unsaved は、Encode したものを書けなかったときに呼ぶ。次の Encode で、もう一度作る。
+func (t *Tally) Unsaved() { t.dirty = true }
+
 // Encode は、保存する中身を作る。前回から変わっていなければ nil を返す。
 func (t *Tally) Encode() ([]byte, error) {
 	if !t.dirty {
@@ -393,7 +398,7 @@ func Write(dir string, b []byte) error {
 // 壊れていれば、名前を変えて残し、新しく始める（err も返す）。
 func Load(dir string, now time.Time) (*Tally, error) {
 	t, path := New(now), filepath.Join(dir, fileName)
-	f, err := os.Open(path)
+	f, err := files.Open(dir, fileName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return t, nil
 	}

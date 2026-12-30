@@ -26,7 +26,11 @@ func TestReadKernel(t *testing.T) {
 		if os.Geteuid() != 0 {
 			t.Skip("root ではない")
 		}
-		c := exec.Command("unshare", "-n", os.Args[0], "-test.run=^TestReadKernel$", "-test.v")
+		me, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command("unshare", "-n", me, "-test.run=^TestReadKernel$", "-test.v")
 		c.Env = append(os.Environ(), "ROUTES_IN_NETNS=1")
 		if b, err := c.CombinedOutput(); err != nil {
 			if exec.Command("unshare", "-n", "true").Run() != nil {

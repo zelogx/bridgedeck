@@ -86,9 +86,10 @@ check() {
   if [ -r /sys/kernel/btf/vmlinux ]; then ok "$(t "カーネルの BTF" "Kernel BTF")"; else no "$(t "カーネルの BTF がありません" "Kernel BTF is missing")"; fi
   # 本番と同じ権限で読み込む。root で試すと、本番では通らないものも通ってしまう
   if k=$(systemd-run -q --wait --pipe --collect -p DynamicUser=yes -p "AmbientCapabilities=CAP_BPF CAP_NET_ADMIN" -p "CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN" \
+      -p "SystemCallFilter=@system-service bpf" -p SystemCallErrorNumber=EPERM -p MemoryDenyWriteExecute=yes -p ProtectKernelTunables=yes -p RestrictNamespaces=yes \
       /bin/sh -c "$L/bridgedeck-collector -check && $L/bridgedeck-block -check" 2>&1); then ok "$(t "eBPF の読み込み" "Loading eBPF")"; else no "$(t "このカーネルでは eBPF を読み込めません" "eBPF does not load on this kernel"): $(printf '%s' "$k" | tail -1 | cut -c1-200)"; fi
   if [ -f /etc/pve/pve-root-ca.pem ] && [ -f /etc/pve/priv/pve-root-ca.key ] && [ -f /etc/pve/user.cfg ]; then ok "/etc/pve"; else no "$(t "/etc/pve が読めません" "Cannot read /etc/pve")"; fi
-  if grep -qE '^(user:bridgedeck@pve:|group:bridgedeck-(capture|block):)' /etc/pve/user.cfg 2>/dev/null; then no "$(t "PVE に bridgedeck のユーザーかグループがすでにあります（クラスタのほかのノードに入れたか、前に入れたものの残り）" "A bridgedeck user or group already exists in PVE (installed on another cluster node, or left over)")"; fi
+  if grep -qE '^(user:bridgedeck@pve:|group:bridgedeck-(view|capture|block):)' /etc/pve/user.cfg 2>/dev/null; then no "$(t "PVE に bridgedeck のユーザーかグループがすでにあります（クラスタのほかのノードに入れたか、前に入れたものの残り）" "A bridgedeck user or group already exists in PVE (installed on another cluster node, or left over)")"; fi
   if ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -xF -- "$1" >/dev/null; then ok "$(t "待ち受ける IP $1" "Listen IP $1")"; else no "$(t "IP $1 は、このホストにありません" "This host does not have the IP $1")"; fi
   if ss -Hltn "sport = :$2" | grep . >/dev/null; then no "$(t "ポート $2 は、ほかのものが使っています" "Port $2 is already in use")"; else ok "$(t "ポート $2" "Port $2")"; fi
   return $bad
@@ -151,6 +152,14 @@ fw_blocks() {
     exit 0' "$2" 2>/dev/null || [ $? != 1 ]
 }
 
+# 画面のポートを開けるルールを足すコマンド。見せるだけで、実行しない
+fw_rule() {
+  local lan
+  lan=$(ip -4 route show scope link src "$2" 2>/dev/null | awk '$1 ~ "/" {print $1; exit}') || true
+  printf '%s' "pvesh create /nodes/$1/firewall/rules --type in --action ACCEPT --proto tcp \\
+       --dport $3 --source ${lan:-$(t "<PC のネットワーク>" "<network of your PC>")} --enable 1 --comment Bridgedeck"
+}
+
 setup() {
   local node name ip port=8787 guests=all geo=ask opts="-public-ip -line -rdns" a i
   node=$(hostname); name="bridgedeck-$node.internal"
@@ -193,11 +202,9 @@ C
   systemctl enable -q --now bridgedeck.service
   i=0; until reach "$name" "$port" && systemctl is-active -q bridgedeck-collector.service; do i=$((i + 1)); [ $i -lt 40 ] || { t "画面か、通信の集計が始まりません" "The web page or the collector did not start" >&2; exit 1; }; sleep .5; done
   trap - EXIT INT TERM
-  local fw="" k=2 lan
+  local fw="" k=2
   if fw_blocks "$node" "$port"; then
-    lan=$(ip -4 route show scope link src "$ip" 2>/dev/null | awk '$1 ~ "/" {print $1; exit}') || true
-    fw="pvesh create /nodes/$node/firewall/rules --type in --action ACCEPT --proto tcp \\
-       --dport $port --source ${lan:-$(t "<PC のネットワーク>" "<network of your PC>")} --enable 1 --comment Bridgedeck"
+    fw=$(fw_rule "$node" "$ip" "$port")
     fw="$(t "2. PVE のファイアウォールが有効です。画面を開く PC から、$port/tcp を許可してください（setup はルールを足しません）
      $fw
    --source は、PC のいるネットワークに合わせてください（VPN から開くなら、VPN のネットワーク）
@@ -219,7 +226,9 @@ ${fw}$k. 開く: https://$name:$port/
    PVE のアカウントでログインします。証明書は PVE の CA で署名しています
    IP アドレスでは開けません（PVE 本体のログイン情報が Bridgedeck に届かないようにするため）
    hosts を変えられないときは: ssh -L $port:localhost:$port root@$ip として https://localhost:$port/ を開く
-$((k + 1)). キャプチャできる人は、まだいません（root も入っていません。入れ直したときも、もう一度加えます）
+$((k + 1)). 開けるのは、root@pam だけです。ほかの人は、/ への PVEAuditor を付けて、グループに加えます:
+     pveum user modify <ユーザー> --append --groups bridgedeck-view
+   キャプチャできる人は、まだいません（root も入っていません。入れ直したときも、もう一度加えます）
    加えるには（root@pam は、使う人に合わせて変えてください）:
      pveum user modify root@pam --append --groups bridgedeck-capture
 
@@ -237,7 +246,9 @@ ${fw}$k. Open: https://$name:$port/
    Log in with your PVE account. The certificate is signed by the PVE CA
    It cannot be opened by IP address (so that the login cookie of PVE itself never reaches Bridgedeck)
    If you cannot edit hosts: ssh -L $port:localhost:$port root@$ip and open https://localhost:$port/
-$((k + 1)). Nobody can capture packets yet (not even root; after a reinstall, add users again)
+$((k + 1)). Only root@pam can open the page. For another user, give PVEAuditor on / and add the user to the group:
+     pveum user modify <user> --append --groups bridgedeck-view
+   Nobody can capture packets yet (not even root; after a reinstall, add users again)
    To allow someone (change root@pam to the user you want):
      pveum user modify root@pam --append --groups bridgedeck-capture
 
@@ -250,7 +261,7 @@ M
 
 status() {
   need_setup
-  local u bad=0 s name port
+  local a u bad=0 s name port
   echo "Bridgedeck $($L/bridgedeck-web --version)"
   for u in bridgedeck-collector.service bridgedeck-web.service bridgedeck-capture.socket bridgedeck-block.service; do
     s=$(systemctl is-active $u) || true
@@ -259,6 +270,16 @@ status() {
   done
   name=$(head -1 $D/name); port=$(port_of)
   if reach "$name" "$port"; then echo "  $(t 画面 Page): https://$name:$port/"; else t "  画面: 開けません" "  Page: does not open"; bad=1; fi
+  for a in $(sed -n 's/^LISTEN=//p' $D/bridgedeck.conf | tr , ' '); do
+    a=${a%:*}; case $a in 127.*|'[::1]') continue;; esac
+    if ip -o addr show | grep -F " ${a//[][]/}/" >/dev/null; then
+      if fw_blocks "$(hostname)" "$port"; then
+        t "  PVE のファイアウォールが、$port/tcp を止めています。開けるには:" "  The PVE firewall blocks $port/tcp. To allow it:"; echo "       $(fw_rule "$(hostname)" "$a" "$port")"
+      fi
+    else
+      t "  設定の IP（$a）が、このホストにありません。IP を変えたなら、$D/bridgedeck.conf の LISTEN を直して systemctl restart bridgedeck を実行し、PC の hosts も直してください。いまは localhost からだけ開けます" "  This host does not have the configured IP ($a). If you changed the IP, edit LISTEN in $D/bridgedeck.conf, run systemctl restart bridgedeck, and update hosts on your PC. Until then, the page opens on localhost only"; bad=1
+    fi
+  done
   echo "  $(t 証明書の期限 "Certificate valid until"): $(date -d "$(openssl x509 -in $D/cert.pem -noout -enddate | cut -d= -f2)" +%F)"
   s=$(find $GEO -name 'dbip-country-lite-*.mmdb' 2>/dev/null | sed 's/.*-lite-\(.*\)\.mmdb/\1/' | tail -1) || true
   echo "  $(t 国のデータ "Country data"): ${s:-$(t なし none)}"
@@ -277,7 +298,7 @@ diagnose() {
 # ホストが同じネットワークにいなければ、同じつなぎ先にいる CT のネットワークを借りる。設定は何も変えない
 tunnel() {
   need_setup
-  local id=${1:-} port=${2:-443} at=${3:-18443} l ip host via c p x
+  local id=${1:-} port=${2:-443} at=${3:-18443} l ip host via c p x to=
   [[ $id =~ ^[0-9]{1,9}$ && $port =~ ^[0-9]{1,5}$ && $at =~ ^[0-9]{1,5}$ ]] || die "$(t "使い方: bridgedeck tunnel <VM・CT の番号> [管理画面のポート（既定 443）]" "Usage: bridgedeck tunnel <VM or CT number> [port of the admin page (default 443)]")"
   x='exec 3<>"/dev/tcp/$0/$1"'
   if ss -Hltn "sport = :$at" | grep . >/dev/null; then die "$(t "ポート $at は使われています。前に開いた tunnel が残っていないか確かめてください" "Port $at is in use. Check for a tunnel that is still open")"; fi
@@ -296,9 +317,10 @@ tunnel() {
       case $(nsenter -t "$p" -n ip -4 route get "$ip" 2>/dev/null) in ""|*" via "*) continue;; esac
       nsenter -t "$p" -n timeout 3 bash -c "$x" "$ip" "$port" 2>/dev/null || continue
       ready "$ip" "$(t "CT $c のネットワークを通って" "through the network of CT $c")"
-      exec socat "TCP-LISTEN:$at,bind=127.0.0.1,fork,reuseaddr" "EXEC:nsenter -t $p -n socat - TCP\\:$ip\\:$port"
+      to="EXEC:nsenter -t $p -n socat - TCP\\:$ip\\:$port"; break 2
     done
   done <<< "$l"
+  [ -z "$to" ] || exec socat "TCP-LISTEN:$at,bind=127.0.0.1,fork,reuseaddr" "$to"
   die "$(t "$id のポート $port に届く道が見つかりません。管理画面のポートが違うか、同じネットワークに、ホストも動いている CT もいません" "Found no way to port $port of $id. The port may be wrong, or neither the host nor a running CT is on the same network")"
 }
 

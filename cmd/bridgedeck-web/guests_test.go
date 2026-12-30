@@ -29,10 +29,10 @@ import (
 func TestWatchGuests(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "lxc", "100")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("usage_usec 5\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("usage_usec 5\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), diag: diagnose.New(time.Now(), func(string) bool { return false })}
@@ -163,8 +163,8 @@ func TestGuestMTU(t *testing.T) {
 // ゲストの MTU が、つなぎ先より大きければ知らせる。途中で MSS を小さくされた SYN では消えない
 func TestMTUMismatch(t *testing.T) {
 	sys := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(sys, "vnet1/bridge"), 0o755)
-	_ = os.WriteFile(filepath.Join(sys, "vnet1/mtu"), []byte("1450\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(sys, "vnet1/bridge"), 0o700)
+	_ = os.WriteFile(filepath.Join(sys, "vnet1/mtu"), []byte("1450\n"), 0o600)
 	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), diag: diagnose.New(time.Now(), func(string) bool { return false })}
 	h.vnets = func(context.Context) (map[string]auth.Zone, error) {
 		return map[string]auth.Zone{"vnet1": {Name: "z", Type: "vxlan"}}, nil
@@ -288,7 +288,7 @@ func TestConsoles(t *testing.T) {
 func TestBridgeKinds(t *testing.T) {
 	sys := t.TempDir()
 	for _, d := range []string{"vnetpj01/bridge", "vmbr0/bridge", "vmbr0/brif/ens18", "ens18/device"} {
-		_ = os.MkdirAll(filepath.Join(sys, d), 0o755)
+		_ = os.MkdirAll(filepath.Join(sys, d), 0o700)
 	}
 	h := &hub{browsers: map[chan []byte]*auth.Session{}, tally: tally.New(time.Now()), record: record.New(), diag: diagnose.New(time.Now(), func(string) bool { return false })}
 	h.vnets = func(context.Context) (map[string]auth.Zone, error) {

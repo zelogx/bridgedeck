@@ -16,6 +16,8 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 const ProbeURL = "https://msl-setup-probe.zelogx.com" // Zelogx の到達性の確認
@@ -40,7 +42,7 @@ func pick(r *Report) (out []uint16) {
 		if err != nil {
 			return out
 		}
-		if p := uint16(n.Int64() + 20000); r.Set == nil || r.Set.Has(p) {
+		if p := num.U16(int(n.Int64()) + 20000); r.Set == nil || r.Set.Has(p) {
 			out = append(out, p)
 		}
 	}
@@ -62,7 +64,7 @@ func (p *Probe) test(ctx context.Context, o Options, r *Report) {
 		if err == nil && p.URL == "" {
 			if a, e := netip.ParseAddrPort(n.RemoteAddr().String()); e == nil && a.Addr().IsPrivate() {
 				near = true
-				n.Close()
+				_ = n.Close()
 				return nil, errors.New("the probe server is on the same LAN")
 			}
 		}
@@ -120,7 +122,7 @@ func (p *Probe) test(ctx context.Context, o Options, r *Report) {
 			}
 			go func() {
 				if n, err := ln.Accept(); err == nil {
-					n.Close()
+					_ = n.Close()
 					got <- true
 				}
 			}()
@@ -129,7 +131,7 @@ func (p *Probe) test(ctx context.Context, o Options, r *Report) {
 		err := ask(port)
 		if err != nil {
 			if ln != nil {
-				ln.Close()
+				_ = ln.Close()
 			}
 			r.Note = "Could not test inbound connections (" + err.Error() + ")"
 			if near {
@@ -158,7 +160,7 @@ func (p *Probe) test(ctx context.Context, o Options, r *Report) {
 			arrived++
 		case <-time.After(time.Second):
 		}
-		ln.Close()
+		_ = ln.Close()
 	}
 	switch {
 	case len(r.Tried) == 0 || p.SendOnly:

@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/zelogx/bridgedeck/internal/block"
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/nic"
 	"github.com/zelogx/bridgedeck/internal/notify"
 	"github.com/zelogx/bridgedeck/internal/version"
@@ -97,14 +97,11 @@ func run(allow map[int]bool, socket, state string) error {
 	if err := os.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	ln, err := net.Listen("unix", socket)
+	ln, err := files.Listen(socket)
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(socket, 0o660); err != nil {
-		return err
-	}
-	srv := &http.Server{Handler: e.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: e.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
@@ -132,6 +129,7 @@ func run(allow map[int]bool, socket, state string) error {
 			sync()
 		case <-tick.C:
 			e.Expire()
+			e.Retry()
 			e.Learn()
 		case <-stop:
 			return nil

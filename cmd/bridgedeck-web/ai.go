@@ -64,7 +64,7 @@ func (h *hub) aiBegin(conn, user, tool string, wait int) func([]byte, error) {
 			h.ai.calls[i] = c
 		}
 		h.sendTo(envelope("ai.call", c), h.sees(c))
-		log.Printf("AI connection %s: %s wait=%d: count=%d recovered=%d, %d ms, error=%v", c.Conn, c.Tool, c.Wait, c.Count, len(c.Recovered), c.Took, c.Failed)
+		log.Printf("AI connection %q: %q wait=%d: count=%d recovered=%d, %d ms, error=%v", c.Conn, c.Tool, c.Wait, c.Count, len(c.Recovered), c.Took, c.Failed)
 	}
 }
 

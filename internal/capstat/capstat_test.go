@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zelogx/bridgedeck/internal/capture"
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 const fin, syn, rst, psh, ack = 1, 2, 4, 8, 16
@@ -21,7 +22,7 @@ func file() *pcap {
 	h := make([]byte, 24)
 	binary.LittleEndian.PutUint32(h, 0xa1b2c3d4)
 	binary.LittleEndian.PutUint32(h[20:], 1)
-	p.Write(h)
+	_, _ = p.Write(h)
 	return p
 }
 
@@ -33,7 +34,7 @@ func (p *pcap) via(mac byte, ms int, a bool, flags byte, seq uint32, n int) {
 	b[6], b[12] = mac, 8
 	ip, t := b[14:], b[34:]
 	ip[0], ip[9] = 0x45, 6
-	binary.BigEndian.PutUint16(ip[2:], uint16(40+n))
+	binary.BigEndian.PutUint16(ip[2:], num.U16(40+n))
 	copy(ip[12:], []byte{10, 0, 0, 1, 10, 0, 0, 2})
 	binary.BigEndian.PutUint16(t, 40000)
 	binary.BigEndian.PutUint16(t[2:], 80)
@@ -46,11 +47,11 @@ func (p *pcap) via(mac byte, ms int, a bool, flags byte, seq uint32, n int) {
 	binary.BigEndian.PutUint32(t[4:], seq)
 	t[12], t[13] = 5<<4, flags
 	h := make([]byte, 16)
-	binary.LittleEndian.PutUint32(h, uint32(1000+ms/1000))
-	binary.LittleEndian.PutUint32(h[4:], uint32(ms%1000*1000))
-	binary.LittleEndian.PutUint32(h[8:], uint32(len(b)))
-	binary.LittleEndian.PutUint32(h[12:], uint32(len(b)))
-	p.Write(append(h, b...))
+	binary.LittleEndian.PutUint32(h, num.U32(1000+ms/1000))
+	binary.LittleEndian.PutUint32(h[4:], num.U32(ms%1000*1000))
+	binary.LittleEndian.PutUint32(h[8:], num.U32(len(b)))
+	binary.LittleEndian.PutUint32(h[12:], num.U32(len(b)))
+	_, _ = p.Write(append(h, b...))
 }
 
 // read は、そのままと、ヘッダーだけにしたものの両方を読み、同じ答えになることも確かめる

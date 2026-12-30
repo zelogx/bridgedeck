@@ -15,7 +15,7 @@ if [ "$1" = test ]; then
   tsc -p web
   T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
   esbuild web/*.test.ts --bundle --platform=node --format=cjs --log-level=warning --outdir="$T"
-  node --test "$T"/*.test.js | grep -E '^(not ok|# (pass|fail))'
+  node --test --test-reporter=tap "$T"/*.test.js | grep -E '^(not ok|# (pass|fail))'
   [ "${PIPESTATUS[0]}" = 0 ]
   # && でつなぐと、vet の失敗では set -e が効かず、テストを飛ばして成功になる
   go vet ./...

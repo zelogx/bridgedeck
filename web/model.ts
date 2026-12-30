@@ -551,7 +551,7 @@ export class Model {
     for (const f of flows) {
       this.sight(f, now);
       const port = this.ports.get(`g${f.vmid}`)?.find(p => p.nic === f.nic);
-      if (port) port[f.dir] += f.bytes * toBps;
+      if (port) { if (f.dir === "out") port.out += f.bytes * toBps; else port.in += f.bytes * toBps; }
     }
     for (const f of flows) if (f.dir === "out") this.guessOwner(f);
     for (const f of flows) if (f.dir === "out" && isCast(f.dst)) {

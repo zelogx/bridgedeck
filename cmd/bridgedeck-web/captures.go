@@ -21,6 +21,7 @@ import (
 
 	"github.com/zelogx/bridgedeck/internal/capstat"
 	"github.com/zelogx/bridgedeck/internal/capture"
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -114,13 +115,13 @@ func (c *captures) start(r capture.Request) error {
 	n := schema.Capture{ID: hex.EncodeToString(id), State: "running", Started: time.Now().Unix(), VMID: r.VMID, NIC: r.NIC, Peer: r.Peer, Proto: r.Proto, Port: r.Port, Full: r.Full, Seconds: r.Seconds, By: r.By}
 	f, err := os.OpenFile(c.path(n.ID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return err
 	}
 	b, _ := json.Marshal(r)
 	if _, err := conn.Write(append(b, '\n')); err != nil {
-		conn.Close()
-		f.Close()
+		_ = conn.Close()
+		_ = f.Close()
 		_ = os.Remove(f.Name())
 		return err
 	}
@@ -143,7 +144,7 @@ func (c *captures) receive(id string, conn net.Conn, f *os.File, wait time.Durat
 		end = capture.End{Reason: "error", Error: "failed to receive the capture"}
 		log.Print("receiving capture: ", err)
 	}
-	conn.Close()
+	_ = conn.Close()
 	var stats []byte
 	if end.Reason != "error" {
 		if stats, err = summarize(c.path(id), time.Now()); err != nil {
@@ -173,7 +174,7 @@ func summarize(path string, end time.Time) (b []byte, err error) {
 			b, err = nil, fmt.Errorf("error while reading: %v", r)
 		}
 	}()
-	f, err := os.Open(path)
+	f, err := files.Open(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil, err
 	}

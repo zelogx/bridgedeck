@@ -27,17 +27,16 @@ ip_num() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a << 24) 
 is_ip() { local x; [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1; for x in ${1//./ }; do [ "$((10#$x))" -le 255 ] || return 1; done; }
 same_net() { local m=$(( 0xffffffff << (32 - $3) & 0xffffffff )); [ $(( $(ip_num "$1") & m )) = $(( $(ip_num "$2") & m )) ]; }
 ip_used() { # LAN で応答があるか、ほかのゲストの設定に書かれている
-  local i
   ! grep -rqsE "ip=${1//./\\.}(/|,|$)" /etc/pve/nodes/*/lxc /etc/pve/nodes/*/qemu-server || return 0
   ip neigh del "$1" dev "$2" 2>/dev/null || true # 前の持ち主の覚え（STALE）を、いまいると間違えないように
-  for i in 1 2 3; do
+  for _ in 1 2 3; do
     ping -c1 -W1 "$1" >/dev/null 2>&1 && return 0
     ip neigh show "$1" | grep lladdr >/dev/null && return 0
   done
   return 1
 }
 refused() { local o; o=$(timeout 3 bash -c "exec 3<>/dev/tcp/$1/$2" 2>&1) || true; [[ $o == *"Connection refused"* ]]; }
-sink_ready() { local i; for i in $(seq 60); do pct exec "$1" -- systemctl is-system-running 2>/dev/null | grep -E 'running|degraded' >/dev/null && return 0; sleep 1; done; return 1; }
+sink_ready() { for _ in $(seq 60); do pct exec "$1" -- systemctl is-system-running 2>/dev/null | grep -E 'running|degraded' >/dev/null && return 0; sleep 1; done; return 1; }
 # 受け皿は IP オプション付きの TCP を捨てるが、ホストやほかの CT は守らない。カーネルが古ければ知らせる（$1 は試験用）
 kernel_note() {
   local k=${1:-$(uname -r)}
@@ -56,9 +55,9 @@ sink_closed() {
 }
 # 中で本当に待ち受けさせても、外からは断られるか（ファイアウォールが効いている証拠）
 sink_proof() {
-  local j r=1 i
+  local j r=1
   pct exec "$1" -- timeout 15 perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalPort => 8006) or exit 1; sleep 14' >/dev/null 2>&1 & j=$!
-  for i in 1 2 3 4 5; do pct exec "$1" -- ss -Hltn 'sport = :8006' 2>/dev/null | grep . >/dev/null && { if refused "$2" 8006; then r=0; fi; break; }; sleep 1; done
+  for _ in 1 2 3 4 5; do pct exec "$1" -- ss -Hltn 'sport = :8006' 2>/dev/null | grep . >/dev/null && { if refused "$2" 8006; then r=0; fi; break; }; sleep 1; done
   pct exec "$1" -- pkill -x perl >/dev/null 2>&1 || true; wait $j 2>/dev/null || true
   [ $r = 0 ] || { t "  NG  中のファイアウォールを確かめられません" "  NG  Could not prove that the firewall inside works"; return 1; }
   t "  OK  中で待ち受けさせても、外からは断られます" "  OK  Refused even while a test program listens inside"

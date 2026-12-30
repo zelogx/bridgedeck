@@ -4,11 +4,14 @@
 package dnsnames
 
 import (
+	"encoding/binary"
 	"net/netip"
 	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 var (
@@ -90,7 +93,9 @@ func TestSpoof(t *testing.T) {
 func TestLimits(t *testing.T) {
 	tr := New()
 	for i := 0; i < maxNames+500; i++ {
-		tr.learn(netip.AddrFrom4([4]byte{1, 2, byte(i >> 8), byte(i)}), "a.example", t0)
+		b := [4]byte{1, 2}
+		binary.BigEndian.PutUint16(b[2:], num.U16(i))
+		tr.learn(netip.AddrFrom4(b), "a.example", t0)
 		tr.Add(ask(uint16(i), "a.example."), t0)
 	}
 	if len(tr.names) > maxNames || len(tr.pending) > maxPending {

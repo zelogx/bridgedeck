@@ -27,7 +27,7 @@ bd_cleanup() {
     pveum user token remove bridgedeck@pve web >/dev/null 2>&1 || true
     pveum user delete bridgedeck@pve || left=1
   fi
-  for x in bridgedeck-capture bridgedeck-block; do
+  for x in bridgedeck-view bridgedeck-capture bridgedeck-block; do
     if grep -qx "group:$x" "$made"; then pveum group delete "$x" || left=1; fi
   done
   rm -rf /etc/systemd/system/bridgedeck.service.wants /etc/systemd/system/bridgedeck.service.d
@@ -37,7 +37,7 @@ bd_cleanup() {
   rm -f /run/bridgedeck-capture.sock
   if [ $left = 1 ]; then
     t "PVE のユーザーかグループを消せませんでした。クラスタの状態を確かめてから、次を実行してください:" "Could not remove the PVE user or groups. Check the cluster state, then run:" >&2
-    echo "  pveum user delete bridgedeck@pve; pveum group delete bridgedeck-capture; pveum group delete bridgedeck-block" >&2
+    echo "  pveum user delete bridgedeck@pve; pveum group delete bridgedeck-view; pveum group delete bridgedeck-capture; pveum group delete bridgedeck-block" >&2
   fi
   rm -rf /etc/bridgedeck
   return 0

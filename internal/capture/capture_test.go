@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+
+	"github.com/zelogx/bridgedeck/internal/num"
 )
 
 func TestFilter(t *testing.T) {
@@ -47,7 +49,7 @@ func v4(proto byte, frag uint16, l4 []byte) []byte {
 
 func tcp(opt int) []byte {
 	h := make([]byte, 20+opt)
-	h[12] = byte((20+opt)/4) << 4
+	binary.BigEndian.PutUint16(h[12:], num.U16((20+opt)/4)<<12)
 	return append(h, secret...)
 }
 
@@ -81,8 +83,8 @@ func pcap(l ...[]byte) []byte {
 	binary.LittleEndian.PutUint32(h[20:], 1)
 	for _, b := range l {
 		p := make([]byte, 16)
-		binary.LittleEndian.PutUint32(p[8:], uint32(len(b)))
-		binary.LittleEndian.PutUint32(p[12:], uint32(len(b)))
+		binary.LittleEndian.PutUint32(p[8:], num.U32(len(b)))
+		binary.LittleEndian.PutUint32(p[12:], num.U32(len(b)))
 		h = append(append(h, p...), b...)
 	}
 	return h

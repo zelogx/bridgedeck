@@ -23,12 +23,14 @@ type blocks struct {
 	last   []byte       // 最後に配った規則（JSON）
 	down   bool
 	rules  []block.Rule
+	gone   map[int]int64 // 規則を作った後に消されたゲスト → 消された時刻。watchRecreated が調べる
 }
 
 type blockStatus struct {
-	Enabled bool         `json:"enabled"`
-	Guests  []int        `json:"guests"`
-	Rules   []block.Rule `json:"rules"`
+	Enabled bool          `json:"enabled"`
+	Guests  []int         `json:"guests"`
+	Rules   []block.Rule  `json:"rules"`
+	Gone    map[int]int64 `json:"gone,omitempty"` // 番号 → 消された時刻。これより古い規則は、前のゲストへのもの
 }
 
 // h.mu を持って呼ぶ。始めた人の名前は、ブロックできる人にだけ渡す
@@ -37,7 +39,7 @@ func (h *hub) blockStatus(s *auth.Session) []byte {
 	if b == nil {
 		return envelope("block.status", blockStatus{Guests: []int{}, Rules: []block.Rule{}})
 	}
-	out := blockStatus{Enabled: !b.down, Guests: []int{}, Rules: make([]block.Rule, 0, len(b.rules))}
+	out := blockStatus{Gone: b.gone, Enabled: !b.down, Guests: []int{}, Rules: make([]block.Rule, 0, len(b.rules))}
 	for g := range b.guests {
 		out.Guests = append(out.Guests, g)
 	}
@@ -60,6 +62,11 @@ func (h *hub) refreshBlocks() {
 		return
 	}
 	h.blocks.down, h.blocks.last, h.blocks.rules = err != nil, b, l
+	h.shareBlocks()
+}
+
+// shareBlocks は、いまの規則を全員に配る。h.mu を持って呼ぶ
+func (h *hub) shareBlocks() {
 	for _, can := range []bool{false, true} {
 		var some *auth.Session
 		for _, s := range h.browsers {

@@ -5,15 +5,16 @@
 import { locale, srv, T } from "./i18n";
 import { BlockRule, Model } from "./model";
 
-export interface BlockStatus { enabled: boolean; guests: number[]; rules: BlockRule[] }
+export interface BlockStatus { enabled: boolean; guests: number[]; rules: BlockRule[]; gone?: Record<string, number> }
 interface Preview { sources: number; syn: number; answered: number; last: number }
 
 const $ = (id: string) => document.getElementById(id)!;
 const DAY = 86400;
-const TIMES: [number, string][] = [[3600, T("1 時間")], [DAY, T("1 日")], [7 * DAY, T("7 日")], [0, T("期限なし")]];
+const FIRST = 600; // 既定は短くする。まちがえて自分や取引先を止めても、放っておけば戻る
+const TIMES: [number, string][] = [[FIRST, T("10 分")], [3600, T("1 時間")], [DAY, T("1 日")], [7 * DAY, T("7 日")], [0, T("期限なし")]];
 let status: BlockStatus = { enabled: false, guests: [], rules: [] }, can = false, error = "", note = "";
 let choosing: { ip: string; net: string; vmid: number } | null = null; // ip が空なら、/24 だけ
-let opt = { net: "", vmid: 0, rst: true, seconds: DAY }, preview: Preview | null = null, asked = 0, node = "";
+let opt = { net: "", vmid: 0, rst: true, seconds: FIRST }, preview: Preview | null = null, asked = 0, node = "";
 let model: Model;
 
 function el(tag: string, cls: string, text = ""): HTMLElement {
@@ -55,7 +56,7 @@ export function blockButton(target: string, vmid: number): HTMLButtonElement | n
 function choose(target: string, vmid: number): void {
   const single = !target.includes("/"), net = single ? `${target.split(".").slice(0, 3).join(".")}.0/24` : target;
   choosing = { ip: single ? target : "", net, vmid };
-  opt = { net: single ? `${target}/32` : net, vmid: status.guests.length === 1 ? 0 : vmid, rst: true, seconds: DAY };
+  opt = { net: single ? `${target}/32` : net, vmid: status.guests.length === 1 ? 0 : vmid, rst: true, seconds: FIRST };
   error = note = "";
   void look(); render();
   $("blk").scrollIntoView({ block: "nearest" });
@@ -90,12 +91,13 @@ function form(c: NonNullable<typeof choosing>): HTMLElement[] {
   out.push(radios(T("範囲"), "blknet", nets, opt.net, v => { opt.net = v; void look(); }));
   if (status.guests.length !== 1) out.push(radios(T("守るゲスト"), "blkvm", [[c.vmid, T`${guest(c.vmid)} だけ`], [0, T("すべてのゲスト")]], opt.vmid, v => { opt.vmid = v; }));
   out.push(radios(T("返し方"), "blkhow", [[true, T("RST を返す（閉じていると伝える）")], [false, T("捨てる（何も返さない）")]], opt.rst, v => { opt.rst = v; }));
-  out.push(radios(T("期限"), "blkuntil", TIMES, opt.seconds, v => { opt.seconds = v; }));
+  out.push(radios(T("期限"), "blkuntil", TIMES, opt.seconds, v => { opt.seconds = v; render(); }));
   if (preview) {
     out.push(el("p", "", preview.sources ? T`この範囲からは、これまでに ${count(preview.sources)} の IP から ${count(preview.syn)} 回来ています。` : T("この範囲から来た記録はありません。")));
     if (preview.answered) out.push(el("p", "bad", T`そのうち ${count(preview.answered)} の IP には、ゲストが SYN-ACK を返していました。使っている人がいるかもしれません。`));
   }
   out.push(el("p", "what", T("止めるのは、相手から始まる TCP の接続だけです。つながっている通信と、ゲストから始める通信は止まりません。")));
+  out.push(el("p", "what", opt.seconds ? T("期限が来ると、自動で通るようになります。Bridgedeck が止まっていても同じです。") : T("期限なしは、解除するまで止め続けます。あなたが VPN で外からつないでいるなら、その回線の IP を止めていないか確かめてください。")));
   const go = button(T`${guest(opt.vmid)} への接続を止める`, async () => {
     if (await call("/api/blocks", { net: opt.net, vmid: opt.vmid, rst: opt.rst, seconds: opt.seconds })) { note = T`${opt.net} を止めました`; choosing = null; render(); }
   }, "danger");
@@ -153,7 +155,9 @@ export function render(): void {
       const li = el("li", ""), head = el("div", "row");
       head.append(el("span", "who", r.net.replace("/32", "")));
       if (can) head.append(button(T("解除"), () => { note = T`${r.net} を解除しました`; void call("/api/blocks/delete", { net: r.net, vmid: r.vmid }); }));
+      const made = r.vmid ? status.gone?.[r.vmid] ?? 0 : 0;
       li.append(head, el("div", "geo", T`${guest(r.vmid)}・${r.rst ? "RST" : T("捨てる")}・${left(r.until)}・止めた回数 ${count(r.hits)}${r.by ? T`・${r.by}` : ""}`));
+      if (made > r.since) li.append(el("p", "bad", T`ゲスト ${r.vmid} は、このブロックの後に消されています。同じ番号で作り直したゲストにも、このまま効きます。前のゲスト向けなら、解除してください。`));
       return li;
     }));
     out.push(row, ul);

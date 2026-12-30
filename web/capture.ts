@@ -28,7 +28,7 @@ async function load(id: string): Promise<void> {
   if (stats.has(id)) return;
   stats.set(id, null);
   try {
-    const r = await fetch(`/api/captures/${id}/stats`);
+    const r = await fetch(`/api/captures/${encodeURIComponent(id)}/stats`);
     if (r.ok) stats.set(id, await r.json() as Stats);
   } catch { /* 下で「読めない」と出す */ }
   if (!stats.get(id)) failed.add(id);
@@ -116,7 +116,7 @@ function button(text: string, f: () => void): HTMLButtonElement {
 }
 function link(c: Capture, text: string): HTMLAnchorElement {
   const a = document.createElement("a");
-  a.href = `/api/captures/${c.id}.pcap`; a.textContent = text; a.setAttribute("download", "");
+  a.href = `/api/captures/${encodeURIComponent(c.id)}.pcap`; a.textContent = text; a.setAttribute("download", "");
   return a;
 }
 function p(text: string, cls = ""): HTMLElement {

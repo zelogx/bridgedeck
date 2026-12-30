@@ -37,11 +37,11 @@ func (c *Collector) SetDNS(on bool) error {
 	if !on {
 		for _, a := range c.attached {
 			for _, l := range a.dns {
-				l.Close()
+				_ = l.Close()
 			}
 			a.dns = nil
 		}
-		c.dns.ring.Close()
+		_ = c.dns.ring.Close()
 		c.dns.coll.Close()
 		c.dns = nil
 		return nil

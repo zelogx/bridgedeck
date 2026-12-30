@@ -10,6 +10,8 @@ import { serverText, tr } from "./i18n";
 import { JA, JA_PATTERNS } from "./ja-server";
 
 const JP = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
+// 引用符の中身の \\ を戻す
+const unquote = (s: string) => s.replace(/\\(u[0-9a-fA-F]{4}|.)/gs, (_, c: string) => c.length > 1 ? String.fromCharCode(parseInt(c.slice(1), 16)) : ({ n: "\n", t: "\t" } as Record<string, string>)[c] ?? c);
 interface Found { key: string; wrapped: boolean }
 // ソースの文字列を順に取り出す。テンプレートは、入れる値を {0} にした形で返す
 function strings(s: string, go = false): Found[] {
@@ -26,7 +28,7 @@ function strings(s: string, go = false): Found[] {
       if (go && c === "`") { i = s.indexOf("`", i + 1) + 1; continue; }
       if (c === '"' || c === "'") {
         let j = i + 1; while (s[j] !== c) j += s[j] === "\\" ? 2 : 1;
-        out.push({ key: go ? s.slice(i + 1, j).replace(/\\"/g, '"') : JSON.parse(c === '"' ? s.slice(i, j + 1) : `"${s.slice(i + 1, j).replace(/"/g, '\\"')}"`), wrapped: /(^|[^\w$.])T\($/.test(prev) });
+        out.push({ key: unquote(s.slice(i + 1, j)), wrapped: /(^|[^\w$.])T\($/.test(prev) });
         prev += '""'; i = j + 1; continue;
       }
       if (c === "`") {
@@ -47,7 +49,7 @@ function strings(s: string, go = false): Found[] {
 }
 
 const sources = readdirSync("web").filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts") && !["en.ts", "ja-server.ts", "i18n.ts", "world.ts"].includes(f));
-const html = readFileSync("cmd/bridgedeck-web/static/index.html", "utf8").replace(/<!--.*?-->/gs, "").replace(/<select class="lang".*?<\/select>/g, "");
+const html = readFileSync("cmd/bridgedeck-web/static/index.html", "utf8").split("<!--").map((p, i) => i ? p.slice(p.indexOf("-->") + 3) : p).join("").replace(/<select class="lang".*?<\/select>/g, "");
 const inHTML = [...html.matchAll(/>([^<]+)</g), ...html.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"/g)].map(m => m[1].trim()).filter(x => JP.test(x));
 
 test("画面の日本語は、すべて T で包まれ、英訳がある。使われていない訳はない", () => {

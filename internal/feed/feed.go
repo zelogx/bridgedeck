@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zelogx/bridgedeck/internal/files"
 	"github.com/zelogx/bridgedeck/internal/schema"
 )
 
@@ -45,12 +46,8 @@ func Listen(path string, request func(schema.Request)) (*Server, error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", path)
+	ln, err := files.Listen(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o660); err != nil {
-		ln.Close()
 		return nil, err
 	}
 	s := &Server{ln: ln, clients: map[*client]bool{}, sticky: map[string][]byte{}, request: request}
@@ -72,7 +69,7 @@ func (s *Server) accept() {
 		s.mu.Lock()
 		if len(s.clients) >= maxClients {
 			s.mu.Unlock()
-			conn.Close()
+			_ = conn.Close()
 			continue
 		}
 		s.clients[c] = true
@@ -118,7 +115,7 @@ func (s *Server) drop(c *client) {
 		delete(s.clients, c)
 		close(c.ch)
 	}
-	c.conn.Close()
+	_ = c.conn.Close()
 }
 
 // Send は、つながっている相手すべてに渡す。読むのが遅い相手は待たずに切る。
@@ -143,13 +140,13 @@ func (s *Server) Send(v any, sticky string) error {
 		default:
 			delete(s.clients, c)
 			close(c.ch)
-			c.conn.Close()
+			_ = c.conn.Close()
 		}
 	}
 	return nil
 }
 
-func (s *Server) Close() { s.ln.Close() }
+func (s *Server) Close() { _ = s.ln.Close() }
 
 // Client は、collector につなぎ、切れたらつなぎ直す。
 type Client struct {
@@ -191,7 +188,7 @@ func (c *Client) Run(ctx context.Context, path string) {
 		if err == nil {
 			c.set(conn)
 			c.Up(true)
-			stop := context.AfterFunc(ctx, func() { conn.Close() })
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			sc := bufio.NewScanner(conn)
 			sc.Buffer(make([]byte, 64<<10), MaxLine)
 			for sc.Scan() {
@@ -199,7 +196,7 @@ func (c *Client) Run(ctx context.Context, path string) {
 			}
 			stop()
 			c.set(nil)
-			conn.Close()
+			_ = conn.Close()
 			c.Up(false)
 		}
 		select {

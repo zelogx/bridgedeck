@@ -14,6 +14,7 @@ h1 { font-size: 20px; font-weight: 650; }
 #node { color: var(--dim); font-family: ui-monospace, Consolas, monospace; }
 #status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: currentColor; }
 #status.ok { color: var(--guest); }
+#status[title]:not([title=""]) { pointer-events: auto; }
 #status.ng, #status.held { color: #ffc46b; } #status.held { font-variant-numeric: tabular-nums; } #status.held::before { border-radius: 1px; }
 #pause { align-self: center; display: grid; place-items: center; width: 28px; height: 24px; margin-left: -6px; padding: 0; background: #0b1424; color: var(--dim); pointer-events: auto; } #pause:hover { background: #1d3a4a; color: var(--text); }
 #pause::before { content: ""; width: 9px; height: 10px; border: solid currentColor; border-width: 0 3px; box-sizing: border-box; } #pause[aria-pressed="true"] { color: #ffc46b; border-color: #6d5326; } #pause[aria-pressed="true"]::before { width: 10px; height: 12px; border: 0; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }

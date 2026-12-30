@@ -6,6 +6,7 @@ pveum acl delete / --roles PVEAuditor --tokens 'bridgedeck@pve!web' 2>/dev/null
 pveum acl delete / --roles PVEAuditor --users bridgedeck@pve 2>/dev/null
 pveum user token remove bridgedeck@pve web 2>/dev/null
 pveum user delete bridgedeck@pve 2>/dev/null
+pveum group delete bridgedeck-view 2>/dev/null
 pveum group delete bridgedeck-capture 2>/dev/null
 pveum group delete bridgedeck-block 2>/dev/null
 rm -rf /etc/bridgedeck

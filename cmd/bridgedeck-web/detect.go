@@ -144,14 +144,19 @@ func (h *hub) sendEvents() {
 	}
 }
 
-func (h *hub) saveEvents(dir string) {
+func (h *hub) saveEvents(dir string) error {
 	h.mu.Lock()
 	b, err := h.det().log.Encode()
 	h.mu.Unlock()
 	if err == nil && b != nil {
-		err = events.Write(dir, b)
+		if err = events.Write(dir, b); err != nil {
+			h.mu.Lock()
+			h.det().log.Unsaved()
+			h.mu.Unlock()
+		}
 	}
 	if err != nil {
 		log.Print("saving detections: ", err)
 	}
+	return err
 }

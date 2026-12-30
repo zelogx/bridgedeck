@@ -6,4 +6,26 @@ ConditionPathExists=/etc/bridgedeck/bridgedeck.conf
 
 [Service]
 Type=oneshot
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/bridgedeck
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
 ExecStart=/usr/bin/bridgedeck cert --if-needed

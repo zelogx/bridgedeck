@@ -20,7 +20,7 @@ func (f *fake) rights(context.Context, string) (Rights, error) {
 	if f.down {
 		return Rights{}, errors.New("x")
 	}
-	return Rights{true, true, true}, nil
+	return Rights{View: true, Capture: true, Block: true}, nil
 }
 
 func TestLimits(t *testing.T) {
@@ -78,6 +78,21 @@ func TestLimits(t *testing.T) {
 	step(4*time.Minute, true, s)
 	if !gone(s) {
 		t.Error("確かめられないまま見続けられた")
+	}
+}
+
+func TestAllowed(t *testing.T) {
+	for _, c := range []struct {
+		user, groups         string
+		view, capture, block bool
+	}{
+		{"root@pam", "", true, false, false}, {"root@pve", "", false, false, false}, {"a@pve", "", false, false, false},
+		{"a@pve", "x bridgedeck bridgedeck-views", false, false, false}, {"a@pve", "x bridgedeck-view", true, false, false},
+		{"a@pve", "bridgedeck-capture", true, true, false}, {"a@pve", "bridgedeck-block", true, false, true}, {"root@pam", "bridgedeck-capture", true, true, false},
+	} {
+		if r := allowed(c.user, strings.Fields(c.groups)); r != (Rights{c.view, c.capture, c.block, !c.view}) {
+			t.Error(c, r)
+		}
 	}
 }
 
