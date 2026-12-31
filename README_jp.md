@@ -52,18 +52,26 @@ VM や CT がいくつか動いている環境に入れるのがおすすめで�
 
 ## 入れる
 
-[Releases](https://github.com/zelogx/bridgedeck/releases) から deb を PVE のホストにダウンロードして、root で実行します。
+PVE のホストで、root で実行します。最新版が入ります。
 
 ```bash
-apt install ./bridgedeck_<版>_amd64.deb
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)"
 bridgedeck setup
 ```
+
+版を指定するときは、`_` の後に番号を付けます。
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)" _ 0.3.1
+```
+
+[`install.sh`](install.sh) は、[Releases](https://github.com/zelogx/bridgedeck/releases) から deb をダウンロードし、チェックサムを照合して、`apt` で入れます。自分で deb をダウンロードして、`apt install ./bridgedeck_<版>_amd64.deb` で入れることもできます。
 
 setup は、先に環境を確かめます。合わなければ、何も変えずに終わります。
 
 ### ダウンロードしたものを確かめる
 
-Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明を付けています。確かめるには、[GitHub CLI](https://cli.github.com/) の入った PC で次を実行します（PVE でなくてもかまいません）。
+Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明を付けています。ダウンロードした deb を確かめるには、[GitHub CLI](https://cli.github.com/) の入った PC で次を実行します（PVE でなくてもかまいません）。
 
 ```bash
 gh attestation verify bridgedeck_<版>_amd64.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
@@ -73,7 +81,7 @@ gh attestation verify bridgedeck_<版>_amd64.deb --repo zelogx/bridgedeck --sign
 
 ### 更新する
 
-新しい deb を、同じように入れます（`apt install ./bridgedeck_<版>_amd64.deb`）。設定と記録は残ります。
+入れるときと同じコマンドを、もう一度実行します（`bridgedeck setup` は要りません）。設定と記録は残ります。
 
 ## 開く
 

@@ -52,18 +52,26 @@ Which processes run, with which permissions, and what happens if one is broken i
 
 ## Install
 
-Download the deb from [Releases](https://github.com/zelogx/bridgedeck/releases) to the PVE host, then run as root:
+Run as root on the PVE host. This installs the latest version:
 
 ```bash
-apt install ./bridgedeck_<version>_amd64.deb
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)"
 bridgedeck setup
 ```
+
+To install a specific version, add its number after `_`:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)" _ 0.3.1
+```
+
+[`install.sh`](install.sh) downloads the deb from [Releases](https://github.com/zelogx/bridgedeck/releases), compares its checksum and installs it with `apt`. You can also download the deb yourself and run `apt install ./bridgedeck_<version>_amd64.deb`.
 
 `setup` checks the environment first. If a requirement is not met, it stops without changing anything.
 
 ### Check the download
 
-The files on the Releases page are built by GitHub Actions and carry a signed proof of where they came from. To check it, run this with the [GitHub CLI](https://cli.github.com/) on any PC:
+The files on the Releases page are built by GitHub Actions and carry a signed proof of where they came from. To check a deb you downloaded, run this with the [GitHub CLI](https://cli.github.com/) on any PC:
 
 ```bash
 gh attestation verify bridgedeck_<version>_amd64.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
@@ -73,7 +81,7 @@ It shows that the file was built from this repository and was not changed afterw
 
 ### Update
 
-Install the newer deb in the same way (`apt install ./bridgedeck_<version>_amd64.deb`). Settings and records are kept.
+Run the same install command again (`bridgedeck setup` is not needed). Settings and records are kept.
 
 ## Open
 
