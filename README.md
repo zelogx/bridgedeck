@@ -71,7 +71,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/i
 
 ### Before installing: check where the file was built (optional)
 
-`install.sh` compares the checksum for you. The files on the Releases page are also built by GitHub Actions and carry a signed proof of where they came from. To check that too, download the deb on a PC with the [GitHub CLI](https://cli.github.com/), check it, and then install that same file:
+`install.sh` compares the checksum for you. The files on the Releases page are also built by GitHub Actions and carry a signed proof of where they came from. To check that too, download the deb on a PC with the [GitHub CLI](https://cli.github.com/) (it needs a GitHub login: `gh auth login`), check it, and then install that same file:
 
 ```bash
 gh release download --repo zelogx/bridgedeck --pattern "*.deb" --output bridgedeck.deb

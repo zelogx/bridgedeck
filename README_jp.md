@@ -71,7 +71,7 @@ setup は、先に環境を確かめます。合わなければ、何も変え�
 
 ### 入れる前に、どこで作られたかを確かめる（したい人だけ）
 
-チェックサムは `install.sh` が照合します。Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明も付けています。そこまで確かめたいときは、[GitHub CLI](https://cli.github.com/) の入った PC で deb をダウンロードして確かめ、その deb を入れます。
+チェックサムは `install.sh` が照合します。Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明も付けています。そこまで確かめたいときは、[GitHub CLI](https://cli.github.com/) の入った PC（GitHub へのログイン `gh auth login` が必要です）で、deb をダウンロードして確かめ、その deb を入れます。
 
 ```bash
 gh release download --repo zelogx/bridgedeck --pattern "*.deb" --output bridgedeck.deb
