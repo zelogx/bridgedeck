@@ -83,6 +83,18 @@ gh attestation verify bridgedeck_<版>_amd64.deb --repo zelogx/bridgedeck --sign
 
 入れるときと同じコマンドを、もう一度実行します（`bridgedeck setup` は要りません）。設定と記録は残ります。
 
+### 削除する
+
+いつでも、1 つのコマンドで消せます。
+
+```bash
+bridgedeck uninstall
+```
+
+確認に答えると、パッケージ、サービス、設定、記録とキャプチャ、PVE に作ったユーザー・トークン・グループを消します。ゲストと PVE のネットワーク設定は、もともと変えていないので、元に戻す作業はありません。[受け皿の CT](#外から何が来ているかを見る受け皿) を作っていれば、それも消えるので、先にルーターの DMZ を外してください。
+
+残るのは、ホストの journal の記録と、一緒に入ったパッケージ（tcpdump など、なかった場合）です。自分で足したものがあれば、[ファイアウォールのルール](#開く)、PC の hosts の 1 行、`authorized_keys` の 1 行も消してください。
+
 ## 開く
 
 setup の最後に出る 1 行を、**ブラウザを使う PC の hosts** に足します（社内の DNS に登録してもかまいません）。
@@ -285,7 +297,7 @@ systemctl restart bridgedeck    # 設定（/etc/bridgedeck/bridgedeck.conf）を
 bridgedeck uninstall            # すべて消す
 ```
 
-uninstall は、サービス、記録、設定、PVE に作ったユーザー・トークン・グループを消します。残るのは journal の記録と、一緒に入ったパッケージ（tcpdump など、なかった場合）です。
+uninstall で消えるものと残るものは、「[削除する](#削除する)」にあります。
 
 ## この版でできないこと
 

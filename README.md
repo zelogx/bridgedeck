@@ -83,6 +83,18 @@ It shows that the file was built from this repository and was not changed afterw
 
 Run the same install command again (`bridgedeck setup` is not needed). Settings and records are kept.
 
+### Uninstall
+
+You can remove it at any time:
+
+```bash
+bridgedeck uninstall
+```
+
+After you confirm, this removes the package, the services, the settings, the records and captures, and the user, token and groups created in PVE. Your guests and the network settings of PVE were never changed, so there is nothing to put back. If you created the [sink container](#see-what-arrives-from-the-internet-sink), it is removed too, so turn off the DMZ in your router first.
+
+What remains: entries in the journal of the host, and packages that were installed along with it (such as tcpdump, if you did not have it). If you added them yourself, also delete the [firewall rule](#open), the line in the hosts file of your PC and the line in [`authorized_keys`](#let-other-ai-assistants-such-as-claude-code-use-it-without-giving-them-root).
+
 ## Open
 
 Add the line shown at the end of `setup` to the **hosts file of the PC with your browser** (or add the name to your own DNS).
@@ -285,7 +297,7 @@ systemctl restart bridgedeck    # after changing /etc/bridgedeck/bridgedeck.conf
 bridgedeck uninstall            # remove everything
 ```
 
-`uninstall` removes the services, records and settings, and the user, token and groups created in PVE. What remains are the journal entries, and packages that were installed along with it (such as tcpdump, if you did not have it).
+What `uninstall` removes and what remains: see [Uninstall](#uninstall).
 
 ## Limits of this version
 
