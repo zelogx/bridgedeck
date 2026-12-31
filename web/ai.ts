@@ -3,7 +3,7 @@
 
 // 「AI が見ているもの」の小窓。AI が動いている間だけ開き、静かになったら畳む。
 import { AICall, AICalls, Fixed, IDLE } from "./aicalls";
-import { locale, T } from "./i18n";
+import { hms, T } from "./i18n";
 import { session } from "./session";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -25,7 +25,7 @@ function what(c: AICall, now: number): string {
 function line(c: AICall, now: number): HTMLElement {
   const li = document.createElement("li"), add = (tag: string, cls: string, s: string) => { const e = document.createElement(tag); e.className = cls; e.textContent = s; li.append(e); };
   li.className = c.done ? "" : "now";
-  add("time", "", new Date(c.started).toLocaleTimeString(locale, { hour12: false }));
+  add("time", "", hms(c.started));
   add("span", "", what(c, now));
   const whose = c.conn === "ssh" ? "SSH" : c.user && c.user !== session?.user ? c.user : "";
   if (whose) add("span", "whose", whose);

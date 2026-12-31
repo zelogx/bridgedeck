@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { EN } from "./en";
-import { serverText, tr } from "./i18n";
+import { hms, locale, serverText, tr } from "./i18n";
 import { JA, JA_PATTERNS } from "./ja-server";
 
 const JP = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
@@ -92,4 +92,8 @@ test("値の入ったサーバーの文を、日本語にする", () => {
   assert.equal(ja("something new"), "something new");
   assert.equal(serverText("en", "login failed"), "login failed");
   assert.equal(tr("en", "{0} 日前", ["1"]) + tr("en", "{0} 日前", ["3"]), "1 day ago3 days ago");
+});
+
+test("使い回す時刻の書式は、toLocaleTimeString と同じ文字を出す", () => {
+  for (const h of [0, 9, 12, 23]) { const d = new Date(2026, 11, 31, h, 5, 7); assert.equal(hms(d.getTime()), d.toLocaleTimeString(locale, { hour12: false })); }
 });

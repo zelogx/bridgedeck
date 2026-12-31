@@ -14,7 +14,7 @@ export const EN: Record<string, Entry> = {
   "閉じる": "Close", "やめる": "Cancel", "消す": "Delete", "止める": "Stop", "すべて": "all", "なし": "none", "できませんでした": "That did not work", "Bridgedeck につながりません": "Cannot reach Bridgedeck",
 
   // 図
-  "{0} ゾーン（{1}）": "{0} zone ({1})", "VXLAN につながるブリッジ": "Bridge with VXLAN", "Linux ブリッジ": "Linux bridge", "物理側: {0}": "physical side: {0}", "物理 NIC なし": "no physical NIC", "IP はまだ分かりません": "IP not known yet", "このゲストが通信すると分かります。動いている CT と、QEMU ゲストエージェントが有効な VM は、PVE からも読みます": "It becomes known when the guest sends traffic. For running CTs, and VMs with the QEMU guest agent enabled, it is also read from Proxmox VE", "GW {0} が応答しません": "GW {0} does not answer", "  ARP に返事なし: {0}": "  no ARP answer: {0}", "ホストの FW": "Host FW", "{0} の FW": "FW of {0}",
+  "{0} ゾーン（{1}）": "{0} zone ({1})", "VXLAN につながるブリッジ": "Bridge with VXLAN", "Linux ブリッジ": "Linux bridge", "物理側: {0}": "physical side: {0}", "物理 NIC なし": "no physical NIC", "IP はまだ分かりません": "IP not known yet", "このゲストが通信すると分かります。動いている CT と、QEMU ゲストエージェントが有効な VM は、PVE からも読みます": "It becomes known when the guest sends traffic. For running CTs, and VMs with the QEMU guest agent enabled, it is also read from Proxmox VE", "GW {0} が応答しません": "GW {0} does not answer", "  ARP に返事なし: {0}": "  no ARP answer: {0}", "ホストの FW": "Host FW", "PVE の FW（{0}）": "PVE FW ({0})", "転送オフ": "forwarding off", "転送オフ（{0}）": "forwarding off ({0})",
   "{0} に届いていません。{1} の送信を、PVE の FW（ゲストの設定）が止めています": "It did not reach {0}. The PVE firewall (guest settings) stops what {1} sends",
   "{0} に届いていません。{1} の手前で、PVE の FW（ゲストの設定）が止めています": "It did not reach {0}. The PVE firewall (guest settings) stops it just before {1}",
   "{0} に届いていません。MSL Setup の、テナントを分けるルールが止めています": "It did not reach {0}. A rule of MSL Setup that keeps tenants apart stops it",
@@ -75,8 +75,8 @@ export const EN: Record<string, Entry> = {
   "切り替えられませんでした。collector が動いているか確かめてください": "Could not switch. Check that the collector is running", "ログアウトしました。続けるには、もう一度ログインしてください": "You have been logged out. Please log in again to continue",
 
   // 出口
-  "設定": "Settings", "この画面だけに効くもの": "Only for this browser", "見ている全員に効くもの": "For everyone who is viewing", "表示の言語": "Language", "DNS の名前": "DNS names", "自分の IP は非表示": "Your IP is hidden", "自分の IP が写るかもしれません": "Your IP may still be visible",
-  "インターネットへの出口": "Internet exits", "{0} か所": "{0}", "パブリック IP": "Public IP", "ゲートウェイ": "Gateway", "ホストの IP": "Host IP", "起動時に指定": "set at startup", "最近は確かめられていません": "not verified recently",
+  "設定": "Settings", "この画面だけに効くもの": "Only for this browser", "見ている全員に効くもの": "For everyone who is viewing", "表示の言語": "Language", "DNS の名前": "DNS names", "外部の IP は非表示": "Public IPs hidden",
+  "インターネットへの出口": "Internet exits", "{0} か所": "{0}", "まだ見つかっていません": "none found yet", "出口が見つからないブリッジ（{0}）": "Bridges with no exit found ({0})", "パブリック IP": "Public IP", "ゲートウェイ": "Gateway", "ホストの IP": "Host IP", "起動時に指定": "set at startup", "最近は確かめられていません": "not verified recently",
   "CPU {0}（{1} コア）": (p, n) => `CPU ${p} (${s(n, "core")})`,
   "待ち（PSI）": "Waiting (PSI)", "待ち: CPU {0}%、ディスク {1}%、メモリ {2}%": "Waiting: CPU {0}%, disk {1}%, memory {2}%",
   "{0} が ZeroWindow を送りました。{1} の受信バッファーに空きがなく、{2} に送るのを止めるよう伝えています": "{0} sent ZeroWindow. The receive buffer of {1} is full, and it is telling {2} to stop sending",
@@ -153,8 +153,8 @@ export const EN: Record<string, Entry> = {
   "PVE の API につながりません": "Cannot reach the PVE API", "ログインできませんでした": "Login failed", "{0}ができます": a => `can ${a.toLowerCase()}`, "見るだけ": "view only", "<ユーザー>": "<user>", "キャプチャするには、PVE のホストで次を実行して、このユーザーをグループに入れます。30 秒ほどで反映されます": "To capture packets, add this user to the group: run this on the PVE host. It takes effect in about 30 seconds", "操作の記録": "Audit log", "読み込めませんでした": "Could not load",
   "web を起動してからの、直近 200 件です。すべての記録は、ホストの journal にあります": "The last 200 entries since the web service started. The full log is in the host's journal",
   "DNS の応答から名前を表示": "Show names from DNS replies", "オンの間だけ、ゲストが受け取った DNS の応答から、名前と IP の対応をメモリに覚えます。オフにすると消えます。ゲストが前に調べて覚えている名前は、次に調べ直すまで出ません。": "While on, names and IPs in DNS replies to your guests are kept in memory. Turning it off erases them. Names a guest has already cached appear only after its next lookup.",
-  "デモ用の表示": "Demo view", "記事や画面の共有のために、自分のパブリック IP、その名前、IPv6 の先頭、使えるポート、ユーザー名、VM・CT の名前を隠します。相手の IP、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。": "For articles and screen sharing: hides your public IPs and their names, your IPv6 prefix, usable ports, user name and the names of VMs and CTs. Peer IPs, LAN IPs and the host name stay visible. Only this page changes, not the contents of pcap files.",
-  "自分のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります": "Your public IP is not known yet. Until then it may appear in the diagram and lists", "{0} のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります": "The public IP of {0} is not known yet. Until then it may appear in the diagram and lists", "（自分の名前）": "(hidden name)",
+  "デモ用の表示": "Demo view", "記事や画面の共有のために、外部の相手と自分のパブリック IP・名前・運営元、IPv6 の先頭、使えるポート、ユーザー名、VM・CT の名前を隠します。相手の国、LAN の IP、ホスト名はそのまま出ます。この画面の表示だけが変わり、pcap の中身は変わりません。": "For articles and screen sharing: hides external peers and your own public IPs, with their names and operators, your IPv6 prefix, usable ports, user name and the names of VMs and CTs. Peer countries, LAN IPs and the host name stay visible. Only this page changes, not the contents of pcap files.",
+ "（相手の名前）": "(peer name)", "（ユーザー名）": "(user name)", "（運営元）": "(operator)", "（自分の名前）": "(hidden name)",
   "ソースコード（AGPL-3.0）": "Source code (AGPL-3.0)",
 
   // 診断

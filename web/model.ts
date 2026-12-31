@@ -27,7 +27,7 @@ const CPU_TTL = 10_000; // CPU の値が届かなくなって、消すまで（�
 
 export type Kind = "guest" | "lan" | "wan" | "cast" | "rest";
 export interface GNode {
-  id: string; kind: Kind; label: string; sub: string;
+  id: string; kind: Kind; label: string; sub: string; org?: string; // org は、IP の運営元
   bps: number; seen: number;
   ip: string; // 相手の IP（まとめた丸では空）
   geo: string; // 運営元と国
@@ -136,6 +136,8 @@ const PROTO: Record<number, string> = { 1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP
 
 // 一斉送信の丸。ブリッジの中だけに届くので、ブリッジごとに分ける
 export const castId = (bridge?: string): string => bridge ? `cast:${bridge}` : "cast";
+// インターネットへの出口と言えるか。ゲートウェイがホスト自身のもの（テナントの網など）は、ほかのブリッジから出ていく
+export const isExit = (e: Exit): boolean => !!e.public || e.source === "set" || !!e.gateway && e.gateway !== e.ip;
 export function isCast(ip: string): boolean {
   if (ip.includes(":")) return ip.startsWith("ff");
   const first = Number(ip.split(".")[0]);
@@ -371,11 +373,11 @@ export class Model {
     node.label = !n ? node.ip : n.verified ? n.name : `${n.name} ?`;
     node.sub = n ? n.ip : "";
     const g = this.geo.get(node.ip);
-    node.geo = g ? [g.org, g.country && `(${g.country})`].filter(Boolean).join(" ") : "";
+    node.org = g?.org ?? ""; node.geo = g?.country ? `(${g.country})` : "";
     if (!g?.org && [...this.icmp.values()].some(x => x.e.from === node.ip && x.e.dst !== node.ip)) node.geo = T("途中のルーター");
-    if (this.hostIps.has(node.ip)) node.geo = T("このホスト");
+    if (this.hostIps.has(node.ip)) { node.org = ""; node.geo = T("このホスト"); }
     const mine = this.exits().find(e => e.public === node.ip);
-    if (mine) node.geo = T`自分のパブリック IP${mine.bridge ? T`（${mine.bridge}）` : ""}`;
+    if (mine) { node.org = ""; node.geo = T`自分のパブリック IP${mine.bridge ? T`（${mine.bridge}）` : ""}`; }
   }
 
   private kinds = new Map<string, BridgeKind>();
@@ -401,7 +403,13 @@ export class Model {
     if (b.uplinks.length) out.push(T`物理側: ${b.uplinks.join(T("、"))}`);
     else if (b.type === "linux-bridge" && !b.zone && !b.vxlan) out.push(T("物理 NIC なし"));
     if (b.routed && !b.uplinks.length) out.push(T("このホストがルーティング"));
+    if (this.noForward(bridge)) out.push(T`転送オフ（${`net.ipv4.conf.${bridge}.forwarding=0`}）`);
     return out;
+  }
+  // ホストがここに IP を持っているのに、ここから入ったものを中継しない設定か。網への経路がなければ（リンクが切れているなど）、言わない
+  noForward(bridge: string): boolean {
+    const b = this.kinds.get(bridge);
+    return !!b?.ips?.length && !b.routed && this.routes.some(r => r.dev === bridge && !r.to.endsWith("/0"));
   }
   uplinks(bridge: string): string[] { return this.kinds.get(bridge)?.uplinks ?? []; }
   // 物理 NIC から、直接外に出られるブリッジか。種類が分からないものと Open vSwitch は、出られるものとして扱う

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // © 2026 Zelogx
 
-import { locale, srv, start as startLang, T } from "./i18n";
+import { hms, locale, srv, start as startLang, T } from "./i18n";
 import { blockButton, BlockStatus, init as initBlock, setCan, setNode, setStatus as setBlocks } from "./block";
 import { captureButton, setStatus as setCaptures } from "./capture";
-import { hide, learn, on as demoOn, start as startDemo } from "./demo";
+import { hide, learn, learnPeers, on as demoOn, org, start as startDemo } from "./demo";
 import { filter, put, state, State } from "./grep";
 import { Line, Log, Row, silent } from "./log";
 import { size } from "./stats";
@@ -16,7 +16,7 @@ import { clock, Event as Msg } from "./clock";
 import { Found, FoundList, inLan } from "./found";
 import { countryName } from "./map";
 import { Stop, Stops, whyStopped } from "./stops";
-import { BridgeKind, castId, Exit, FlowsDelta, Geo, Guest, GuestCpu, HostLoad, hops, How, IcmpError, Inbound, ListenGuest, InSource, InSources, Model, Name, Neighbor, Nic, Span, tcpOptions } from "./model";
+import { BridgeKind, castId, Exit, FlowsDelta, Geo, Guest, GuestCpu, HostLoad, hops, How, IcmpError, Inbound, ListenGuest, InSource, InSources, isExit, Model, Name, Neighbor, Nic, Span, tcpOptions } from "./model";
 import { ready, Session, setSession, start as onLogin } from "./session";
 import { COLOR, heat, Mode, short, View } from "./view";
 
@@ -97,19 +97,13 @@ function bars(id: string, items: { name: string; note?: string; n: number }[]): 
 
 // ブリッジごとの出口。分からないものは、分からないと出す
 function exitsPanel(): void {
-  const l = model.exits();
-  $("exits").hidden = !l.length;
-  const unknown = l.filter(e => !e.public).map(e => e.bridge || T("このホスト"));
-  $("demowarn").hidden = !demoOn || !unknown.length && !!l.length;
-  $("demowarn").textContent = l.length ? T`${unknown.join(T("、"))} のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります` : T("自分のパブリック IP がまだ分かりません。分かるまでは、図や一覧に写ることがあります");
-  // 設定を閉じていても、オンのままだと分かるように印を出す
-  $("demomark").hidden = !demoOn;
-  $("demomark").classList.toggle("warn", !$("demowarn").hidden);
-  $("demomark").textContent = $("demowarn").hidden ? T("自分の IP は非表示") : T("自分の IP が写るかもしれません");
-  $("exitsum").textContent = T`${count(l.length)} か所`;
+  const all = model.exits(), l = all.filter(isExit), rest = all.filter(e => !isExit(e));
+  $("exits").hidden = !all.length;
+  $("demomark").hidden = !demoOn; // 設定を閉じていても、オンのままだと分かるように印を出す
+  $("exitsum").textContent = l.length ? T`${count(l.length)} か所` : T("まだ見つかっていません");
   $("exitold").hidden = !l.some(e => e.source === "old");
   if (busy("exitlist")) return; // 選んでコピーしている間は描き直さない
-  $("exitlist").replaceChildren(...l.map(e => {
+  const item = (e: Exit): HTMLElement => {
     const li = el("li", ""), dl = el("dl", "");
     const add = (k: string, v: string, big = false) => { const d = el("div", big ? "pub" : ""); d.append(el("dt", "", k), el("dd", v ? "" : "dim", v || T("不明"))); dl.append(d); };
     add(T("パブリック IP"), e.public ?? "", true);
@@ -129,8 +123,16 @@ function exitsPanel(): void {
       li.append(d);
     }
     return li;
-  }));
+  };
+  const items = l.map(item);
+  if (rest.length) { // ゲストがつながっているだけのブリッジ。出口の数には入れない
+    const li = el("li", ""), d = document.createElement("details"), ul = el("ul", "");
+    d.className = "noexit"; d.open = restOpen; d.addEventListener("toggle", () => { restOpen = d.open; });
+    ul.append(...rest.map(item)); d.append(el("summary", "", T`出口が見つからないブリッジ（${count(rest.length)}）`), ul); li.append(d); items.push(li);
+  }
+  $("exitlist").replaceChildren(...items);
 }
+let restOpen = false;
 const openLines = new Set<string>();
 
 function scansPanel(country: string | null, map: boolean): void {
@@ -148,7 +150,7 @@ function scansPanel(country: string | null, map: boolean): void {
     const stop = model.blocked(s.net, s.vmid) ? null : blockButton(s.net, s.vmid);
     if (stop) li.append(stop);
     if (model.blocked(s.net, s.vmid)) head.append(el("span", "note stopmark", T("止めています")));
-    li.append(el("span", "who", s.net), head, nums, el("div", "geo", [countryName(s.country), orgKind(s.org), s.org].filter(Boolean).join(T("・"))));
+    li.append(el("span", "who", s.net), head, nums, el("div", "geo", [countryName(s.country), orgKind(s.org), org(s.org)].filter(Boolean).join(T("・"))));
     if ((s.known ?? 0) >= 3) li.append(el("div", "geo", T`特徴が分かる ${count(s.known!)} の IP のうち、${count(s.same!)} が同じ特徴${s.tool ? T`（${TOOL[s.tool] ?? s.tool}）` : ""}`));
     return li;
   }));
@@ -205,7 +207,7 @@ function inboundPanel(country: string | null): void {
     $("hourmax").textContent = h.length ? T`1 時間ごと（最大 ${count(max)} 回）` : "";
     bars("tops", list.slice(0, 5).map(c => ({ name: countryName(c.code), n: c.syn })));
     bars("ports-in", w.ports.slice(0, 10).map(p => ({ name: p.key, note: portName(p.key), n: p.syn })));
-    bars("orgs-in", w.orgs.slice(0, 5).map(o => ({ name: short(o.key || T("不明"), 26, true), note: orgKind(o.key), n: o.syn })));
+    bars("orgs-in", w.orgs.slice(0, 5).map(o => ({ name: demoOn ? T("（運営元）") : short(o.key || T("不明"), 26, true), note: orgKind(o.key), n: o.syn })));
     // 過ぎた時間はポートの上位 100 だけを残すので、期間の種類は「以上」になりうる
     $("kinds").textContent = T`狙われたポート（${count(w.port_kinds)} 種類${model.span !== "all" && w.port_kinds >= 100 ? T("以上") : ""}）`;
     $("pve").textContent = w.pve ? T`Proxmox VE の画面（8006）を狙ったもの: ${count(w.pve)} 回` : T("Proxmox VE の画面（8006）を狙ったものは、まだありません");
@@ -281,7 +283,7 @@ function drawSources(country: string | null, map: boolean, force = false): void 
     if (stopped) marks.append(el("span", "note stopmark", T("止めています")));
     if (e.scan) marks.append(el("span", "note scanmark", T("スキャン")));
     if (e.packet?.tool) marks.append(el("span", "note scanmark", TOOL[e.packet.tool] ?? e.packet.tool));
-    li.append(who, nums, el("div", "geo", [country === null ? countryName(e.country) : "", top ? ago(e.last) : T`${count(e.syn)} 回`, `${name(`g${e.vmid}`) || e.vmid}: ${reply(e)[0]}`, e.org].filter(Boolean).join(T("・"))));
+    li.append(who, nums, el("div", "geo", [country === null ? countryName(e.country) : "", top ? ago(e.last) : T`${count(e.syn)} 回`, `${name(`g${e.vmid}`) || e.vmid}: ${reply(e)[0]}`, org(e.org)].filter(Boolean).join(T("・"))));
     (li.lastElementChild as HTMLElement).title = `${reply(e)[0]}: ${reply(e)[1]}`;
     if (marks.childElementCount) li.append(marks);
     if (info) li.append(info);
@@ -311,7 +313,7 @@ const log = new Log();
 // 記録。新しい行を上に足して流す。下へさかのぼって読んでいる間と、マウスを乗せている間は、流れを止める
 const box = $("log"), drawn = new Map<number, { sig: string; li: HTMLElement }>();
 let follow = true, jump = false, top = 0, read = 0, latest = 0; // top は、最後に描いたときの位置。 read は、流れが止まる前に見えていた一番新しい行の番号
-// 記録の欄に並べる 1 行。通信と検出で共通
+// 記録の欄に並べる 1 行。通信と検出で共通。文字は、表示か絞り込みに使うときだけ作る。全部の行を毎回作ると、記録がたまるほど画面が重くなる
 interface Entry { n: number; svc: string; words: () => string[]; sig: () => string; make: () => HTMLElement }
 const lasted = (ms: number) => ms < 60_000 ? T`${Math.max(1, Math.round(ms / 1000))} 秒` : ms < 3_600_000 ? T`${Math.floor(ms / 60_000)} 分` : T`${(ms / 3_600_000).toFixed(1)} 時間`;
 const labelIn = (l: Line, i: number) => l.ids[i] === NET ? name(NET) : model.nodes.get(l.ids[i])?.label ?? (l.ids[i].startsWith("p") ? model.nameOf(l.ids[i].slice(1)) : l.labels[i]);
@@ -320,7 +322,7 @@ function logLine(l: Line, labels: string[]): HTMLElement {
   const end = labels.length - 1, li = el("li", l.lost || silent(l) ? "odd" : "");
   const who = (i: number) => { const e = el("span", l.kinds[i] === "guest" ? "who mine" : "who", labels[i]); e.style.color = COLOR[(l.kinds[i] || "rest") as keyof typeof COLOR]; e.dataset.word = labels[i]; return e; };
   const svc = el("span", "svc", serviceIn(l)); svc.dataset.word = serviceIn(l);
-  li.append(el("time", "", new Date(l.wall).toLocaleTimeString(locale, { hour12: false })), who(0), el("span", "to", end > 1 ? "»" : "→"), who(end), svc);
+  li.append(el("time", "", hms(l.wall)), who(0), el("span", "to", end > 1 ? "»" : "→"), who(end), svc);
   if (l.count > 1) li.append(el("span", "times", `×${l.count}`));
   const notes = [labels.join(" › "), [l.name, infraName(l.name), l.how && NOTE[l.how]].filter(Boolean).join(T("、")), T`→ ${size(Math.round(l.go))}　← ${size(Math.round(l.back))}`, l.live ? "" : lasted(l.active)];
   if (l.lost) notes.push(l.ids[1] === NET ? T("インターネットに出たあと、戻ってくるのが見えません。回線、ルーターの転送、FW のどこかで止まっている可能性があります")
@@ -339,8 +341,8 @@ const moved = () => { if (box.scrollTop !== top) follow = atTop(); };
 const SHOW = 500, CHIPS = 16, grep = $("grep") as HTMLInputElement;
 let chipped = "";
 const entryOf = (l: Line): Entry => {
-  const labels = l.ids.map((_, i) => labelIn(l, i));
-  return { n: l.n, svc: serviceIn(l), words: () => wordsOf(l), sig: () => [labels.join(), l.live, l.go, l.back, l.lost, l.how, l.zero, l.why.join()].join("|"), make: () => logLine(l, labels) };
+  const labels = () => l.ids.map((_, i) => labelIn(l, i));
+  return { n: l.n, svc: serviceIn(l), words: () => wordsOf(l), sig: () => [labels().join(), l.live, l.go, l.back, l.lost, l.how, l.zero, l.why.join()].join("|"), make: () => logLine(l, labels()) };
 };
 const wordsOf = (l: Line): string[] => l.ids.flatMap((id, i) => {
   const n = model.nodes.get(id);
@@ -417,21 +419,21 @@ function whyFound(f: Found): string {
 }
 function foundEntry(f: Found): Entry {
   const ids = foundIds(f), kind = FOUND[f.kind] ?? f.kind, port = f.port ? `TCP/${f.port}` : "";
-  const labels = ids.map(id => id[0] === "g" ? model.nodes.get(id)?.label ?? id.slice(1) : id.includes("/") ? id.slice(1) : model.nameOf(id.slice(1)));
-  const svc = f.kind === "port_scan" ? T`${f.ports ?? 0} ポート` : port, when = new Date(f.first * 1000), today = when.toDateString() === new Date().toDateString();
-  const time = when.toLocaleTimeString(locale, { hour12: false }), day = `${when.getMonth() + 1}/${when.getDate()}`;
+  const labelsOf = () => ids.map(id => id[0] === "g" ? model.nodes.get(id)?.label ?? id.slice(1) : id.includes("/") ? id.slice(1) : model.nameOf(id.slice(1)));
+  const isToday = () => new Date(f.first * 1000).toDateString() === new Date().toDateString();
   return {
     n: f.id, svc: kind,
-    words: () => [...labels, f.src, f.dst, port, port && portName(String(f.port)), f.org, f.country && countryName(f.country), ...ids.map(id => id[0] === "g" ? model.guestName(id) : "")].filter((w): w is string => !!w).map(hide),
-    sig: () => [labels.join(), f.count, f.last, f.ports, f.why, today].join("|"),
+    words: () => [...labelsOf(), f.src, f.dst, port, port && portName(String(f.port)), org(f.org), f.country && countryName(f.country), ...ids.map(id => id[0] === "g" ? model.guestName(id) : "")].filter((w): w is string => !!w).map(hide),
+    sig: () => [labelsOf().join(), f.count, f.last, f.ports, f.why, isToday()].join("|"),
     make: () => {
+      const labels = labelsOf(), svc = f.kind === "port_scan" ? T`${f.ports ?? 0} ポート` : port, when = new Date(f.first * 1000), time = hms(f.first * 1000), day = `${when.getMonth() + 1}/${when.getDate()}`;
       const li = el("li", ""), tag = el("span", `found ${LOOK[f.kind] ?? "scan"}`, kind); tag.dataset.word = kind;
       const who = (i: number) => { const g = ids[i][0] === "g", e = el("span", g ? "who mine" : "who", labels[i]); e.style.color = COLOR[g ? "guest" : inLan(ids[i].slice(1)) ? "lan" : "wan"]; e.dataset.word = labels[i]; return e; };
-      li.append(el("time", "", today ? time : `${day} ${time}`), tag, who(0), el("span", "to", "→"), who(1));
+      li.append(el("time", "", isToday() ? time : `${day} ${time}`), tag, who(0), el("span", "to", "→"), who(1));
       const s = el("span", "svc", svc); if (port) s.dataset.word = port;
       li.append(s); if (f.count > 1) li.append(el("span", "times", `×${count(f.count)}`));
       const till = new Date(f.last * 1000).toLocaleString(locale, { hour12: false });
-      li.title = [labels.join(" → "), whyFound(f), [f.country && countryName(f.country), f.org].filter(Boolean).join(T("、")), f.last > f.first ? T`${count(f.count)} 回、最後は ${till}` : ""].filter(Boolean).join("\n");
+      li.title = [labels.join(" → "), whyFound(f), [f.country && countryName(f.country), org(f.org)].filter(Boolean).join(T("、")), f.last > f.first ? T`${count(f.count)} 回、最後は ${till}` : ""].filter(Boolean).join("\n");
       return li;
     },
   };
@@ -486,7 +488,11 @@ function logPanel(lines: Entry[]): void {
 box.addEventListener("mouseleave", () => panel());
 $("lognew").addEventListener("click", () => regrep());
 
+// 届いたものによる描き直しは、短い間の分を 1 回にまとめる。人の操作では、すぐに panel() を呼ぶ
+let soon = 0;
+function panelSoon(): void { soon ||= window.setTimeout(panel, 200); }
 function panel(): void {
+  clearTimeout(soon); soon = 0;
   const guests = [...model.nodes.values()].filter(n => n.kind === "guest");
   $("peers").textContent = String(model.nodes.size - guests.length);
   $("others").textContent = rate(model.others) + (model.truncated ? T("（件数の上限あり）") : "");
@@ -580,7 +586,10 @@ document.addEventListener("pointerdown", e => { // 外を押したら閉じる
   if (!$("settings").hidden && !(e.target as Element).closest("#settings, #setbtn")) openSettings(false, false);
 });
 
-startDemo($("stage") as HTMLCanvasElement, $("demo") as HTMLInputElement);
+startDemo($("stage") as HTMLCanvasElement, $("demo") as HTMLInputElement, () => {
+  $("inlist").replaceChildren(); shownKey = ""; // 聞き直して、出し直す
+  drawn.clear(); box.replaceChildren(); panel();
+});
 const view = new View($("stage") as HTMLCanvasElement, model, panel); // 図を触っているので、一覧は必ず描き直される
 // 2 列目（通信量と記録）の幅。境目をドラッグするか、矢印キーで変える。ダブルクリックで元に戻す
 const split = $("split"), widthNow = () => Math.round($("mid").getBoundingClientRect().width);
@@ -624,7 +633,7 @@ try { view.place = Math.max(0, Math.min(31, Math.trunc(Number(localStorage.getIt
 // 一時停止。通信の情報を、押した瞬間のまま固定する。図の粒と丸は動き続ける
 $("pause").addEventListener("click", () => {
   if (clock.paused) { clock.resume(take); learn(model.mine()); }
-  else { stopped = new Date().toLocaleTimeString(locale, { hour12: false }); clock.pause(); }
+  else { stopped = hms(Date.now()); clock.pause(); }
   $("pause").setAttribute("aria-pressed", String(clock.paused));
   $("pause").setAttribute("aria-label", clock.paused ? T("再開") : T("一時停止"));
   $("pause").title = clock.paused ? T("再開します。止めている間の通信も、記録に入ります（直近の約 10 分）") : T("いまの通信のまま、表示を固定します。止めている間も、裏で受信を続けます");
@@ -661,7 +670,7 @@ function take(e: Msg, now: number): void {
     if (!dnsOn) model.forgetDns();
   }
   if (e.type === "nics.snapshot") model.setNics((e.data as { nics: Nic[] }).nics, now);
-  if (e.type === "guests.snapshot") model.setGuests((e.data as { guests: Guest[] }).guests);
+  if (e.type === "guests.snapshot") { const l = (e.data as { guests: Guest[] }).guests; learn({ ips: [], names: [], nets: [], guests: l }); model.setGuests(l); }
   if (e.type === "listening.snapshot") model.setListening((e.data as { guests: ListenGuest[] }).guests);
   if (e.type === "host.load") model.setHost(e.data as HostLoad, now);
   if (e.type === "guests.cpu") model.setCpu((e.data as { cpu: GuestCpu[] }).cpu, now);
@@ -686,7 +695,7 @@ function take(e: Msg, now: number): void {
   if (e.type === "geo.learned") model.setGeo((e.data as { items: Geo[] }).items);
   if (e.type === "events.snapshot") found.set((e.data as { events: Found[] }).events);
   if (e.type === "events.changed") found.change((e.data as { events: Found[] }).events);
-  if (e.type === "names.learned") model.setNames((e.data as { names: Name[] }).names);
+  if (e.type === "names.learned") { const l = (e.data as { names: Name[] }).names; learnPeers(l); model.setNames(l); }
   if (e.type === "flows.delta") {
     const d = e.data as FlowsDelta;
     received = true; model.apply(d, now);
@@ -713,12 +722,12 @@ async function connect(wait: number, why = ""): Promise<void> {
     if (!mismatch && (LIVE.has(e.type) || !clock.hold(e.type, e))) {
       take(e, clock.now());
       learn(model.mine());
-      panel();
+      panelSoon();
     }
     status();
   };
 }
-const guestLabel = (id: number) => [model.nodes.get(`g${id}`)?.label ?? String(id), model.guestName(`g${id}`)].filter(Boolean).join(" ");
+const guestLabel = (id: number) => [model.nodes.get(`g${id}`)?.label ?? String(id), demoOn ? "" : model.guestName(`g${id}`)].filter(Boolean).join(" ");
 startDiagnose(guestLabel);
 startAi(guestLabel, ip => model.labelOf(ip));
 view.ai = now => ai.marks(now);

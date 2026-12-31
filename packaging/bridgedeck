@@ -261,7 +261,7 @@ M
 
 status() {
   need_setup
-  local a u bad=0 s name port
+  local a u bad=0 s name port cert_ng=
   echo "Bridgedeck $($L/bridgedeck-web --version)"
   for u in bridgedeck-collector.service bridgedeck-web.service bridgedeck-capture.socket bridgedeck-block.service; do
     s=$(systemctl is-active $u) || true
@@ -269,6 +269,9 @@ status() {
     printf '  %-30s %s\n' $u "$s"
   done
   name=$(head -1 $D/name); port=$(port_of)
+  # 証明書がない・読めない・期限切れだと、画面は開けない
+  s=$(openssl x509 -in $D/cert.pem -noout -enddate 2>/dev/null | cut -d= -f2) || true
+  local end=$s; [ -n "$end" ] && openssl x509 -in $D/cert.pem -noout -checkend 0 >/dev/null 2>&1 && openssl pkey -in $D/key.pem -noout 2>/dev/null || cert_ng=1
   if reach "$name" "$port"; then echo "  $(t 画面 Page): https://$name:$port/"; else t "  画面: 開けません" "  Page: does not open"; bad=1; fi
   for a in $(sed -n 's/^LISTEN=//p' $D/bridgedeck.conf | tr , ' '); do
     a=${a%:*}; case $a in 127.*|'[::1]') continue;; esac
@@ -280,7 +283,8 @@ status() {
       t "  設定の IP（$a）が、このホストにありません。IP を変えたなら、$D/bridgedeck.conf の LISTEN を直して systemctl restart bridgedeck を実行し、PC の hosts も直してください。いまは localhost からだけ開けます" "  This host does not have the configured IP ($a). If you changed the IP, edit LISTEN in $D/bridgedeck.conf, run systemctl restart bridgedeck, and update hosts on your PC. Until then, the page opens on localhost only"; bad=1
     fi
   done
-  echo "  $(t 証明書の期限 "Certificate valid until"): $(date -d "$(openssl x509 -in $D/cert.pem -noout -enddate | cut -d= -f2)" +%F)"
+  [ -z "$end" ] || echo "  $(t 証明書の期限 "Certificate valid until"): $(date -d "$end" +%F)"
+  [ -z "$cert_ng" ] || { t "  証明書が使えません。作り直すには: bridgedeck cert" "  The certificate cannot be used. To create it again: bridgedeck cert"; bad=1; }
   s=$(find $GEO -name 'dbip-country-lite-*.mmdb' 2>/dev/null | sed 's/.*-lite-\(.*\)\.mmdb/\1/' | tail -1) || true
   echo "  $(t 国のデータ "Country data"): ${s:-$(t なし none)}"
   [ $bad = 0 ] || echo "$(t 調べるには "To investigate"): journalctl -u 'bridgedeck*' -n 50"

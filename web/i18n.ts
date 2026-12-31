@@ -17,6 +17,9 @@ function pick(): Lang {
 }
 export const lang: Lang = pick();
 export const locale = lang === "ja" ? "ja-JP" : "en-US";
+// 時刻（時:分:秒）。toLocaleTimeString は呼ぶたびに書式を作り直して遅いので、1 つを使い回す
+const HMS = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "numeric", second: "numeric", hour12: false });
+export const hms = (ms: number): string => HMS.format(ms);
 
 const fill = (s: string, a: string[]) => s.replace(/\{(\d+)\}/g, (_, i) => a[Number(i)] ?? "");
 export function tr(l: Lang, key: string, a: string[]): string {

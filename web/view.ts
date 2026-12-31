@@ -4,7 +4,7 @@
 // Canvas 2D での描画と、丸の配置。
 import { clock } from "./clock";
 import { T } from "./i18n";
-import { hide, on as demo } from "./demo";
+import { hide, on as demo, org } from "./demo";
 import { FIX_FOR, Marks } from "./aicalls";
 import { WorldMap } from "./map";
 import { arrange, between, Box, clearest, Deck, footId, Net, Plan, Point, seat, Track } from "./deck";
@@ -394,19 +394,29 @@ export class View {
 
   private drawRouter(r: NonNullable<Plan["router"]>): void {
     const { g } = this;
-    g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 10); g.fillStyle = "#14122b"; g.fill(); g.strokeStyle = ROUTER; g.lineWidth = 1.2; g.stroke();
-    for (const d of this.decks) if (d.leg && !d.leg.dead) { // ホストの足から、ルーターへ
-      g.globalAlpha = 0.6; g.beginPath(); g.moveTo(d.leg.x, d.leg.y); g.lineTo(d.leg.x < r.x ? r.x : r.x + r.w, d.leg.y); g.stroke();
+    g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 10); g.fillStyle = "#14122b"; g.globalAlpha = this.idle() ? 0.45 : 1; g.fill(); g.strokeStyle = ROUTER; g.lineWidth = 1.2; g.stroke();
+    for (const d of this.decks) if (d.leg && !d.leg.dead) { // ホストの足から、ルーターへ。中継しない足は、点線
+      const off = this.model.noForward(d.id); g.setLineDash(off ? [2, 4] : []);
+      g.globalAlpha = off ? 0.35 : 0.6; g.beginPath(); g.moveTo(d.leg.x, d.leg.y); g.lineTo(d.leg.x < r.x ? r.x : r.x + r.w, d.leg.y); g.stroke();
     }
-    g.globalAlpha = 1;
+    g.globalAlpha = 1; g.setLineDash([]);
   }
+  // ホストが、どの網の間も中継しない設定か
+  private idle(): boolean { const l = this.decks.filter(d => d.leg && !d.leg.dead); return l.length > 0 && l.every(d => this.model.noForward(d.id)); }
 
-  // 本体にくっつける、NIC の小さな丸。NIC の数だけ、番号の順に左から、本体の上側に並べる
+  // 本体にくっつける、NIC の小さな丸。NIC の数だけ、番号の順に、本体の上側に並べる。
+  // つなぎ先が 2 つ以上あれば、いまいる枠の NIC を、ルーターのある側に付ける。逆だと、線が本体とほかの NIC の上を通り、そこから出ているように見える
   private pins = new Map<string, Bud[]>();
   private buds(who: string): Bud[] { return this.pins.get(who) ?? []; }
   private pin(who: string): void {
     const b = this.bodies.get(who), l = [...this.model.ports.get(who) ?? []].sort((a, b) => a.nic.localeCompare(b.nic, "en", { numeric: true }));
     if (!b) return;
+    const on = this.bridgesOf(who), home = on[Math.min(this.place, on.length - 1)];
+    if (on.length > 1) {
+      const here = (p: Port) => Number((p.bridge || T("不明")) === home);
+      l.sort((a, b) => here(b) - here(a)); // 番号の順は保たれる
+      if ((this.decks.find(d => d.id === home)?.side ?? 0) < 0) l.reverse();
+    }
     const from = l.length > 3 ? -200 : -152, step = l.length > 1 ? (-180 - 2 * from) / (l.length - 1) : 0;
     this.pins.set(who, l.map((p, i) => {
       const t = (l.length > 1 ? from + step * i : b.x < this.w / 2 ? -40 : -140) * Math.PI / 180, ux = Math.cos(t), uy = Math.sin(t); // 1 枚なら、真ん中のルーターの側に付ける
@@ -443,7 +453,12 @@ export class View {
     const put = (s: string, x: number, y: number, font: string, fill: string, align: CanvasTextAlign = "center", max?: number) => {
       g.font = font; g.textAlign = align; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#0a1020"; g.strokeText(s, x, y, max); g.fillStyle = fill; g.fillText(s, x, y, max);
     };
-    if (r) for (const [i, s] of [T("カーネル"), T("ルーター")].entries()) if (r.h > 60 || !i) put(s, r.x + r.w / 2, r.y + 16 + 15 * i, "600 12px system-ui, sans-serif", "#cfc8ff");
+    if (r) {
+      const off = this.idle(), x = r.x + r.w / 2;
+      for (const [i, s] of [T("カーネル"), T("ルーター")].entries()) if (r.h > 60 || !i) put(s, x, r.y + 16 + 15 * i, "600 12px system-ui, sans-serif", off ? "#8d88ad" : "#cfc8ff");
+      if (off && r.h > 80) put(T("転送オフ"), x, r.y + 50, "600 11.5px system-ui, sans-serif", "#ffc46b", "center", r.w - 4);
+      if (off && r.h > 120) for (const [i, s] of ["net.ipv4.", "ip_forward=0"].entries()) put(s, x, r.y + 67 + 12 * i, "9.5px ui-monospace, 'SF Mono', Consolas, monospace", "#c9ad7a", "center", r.w - 4); // 帯が細いので 2 行に分ける
+    }
     for (const p of this.signs.values()) {
       const h = p.ips ? 40 : 24;
       g.beginPath(); g.roundRect(p.x - p.w / 2, p.y - h / 2, p.w, h, 8);
@@ -610,7 +625,7 @@ export class View {
         const to = f === e.a ? e.b : e.a, ask = e.asks?.get(f), a1 = this.named(f), b1 = this.named(to);
         this.lost({ id: e.id + f, from: f, via: to }, lit, `${a1} → ${b1}${ask ? `  ${ask.proto.toUpperCase()}/${ask.port}` : ""}`, () => [whyStopped(a1, b1, stop)], half, way, a && b ? [a, b] : undefined);
         const at = way?.at(1) ?? (a && b ? along(a, b, half) : undefined);
-        if (at && stop?.at && lit) this.notes.push({ x: at[0], y: at[1] + 17, s: stop.at === "host" ? T("ホストの FW") : T`${this.model.nodes.get(stop.at === "out" ? f : f === e.a ? e.b : e.a)?.label ?? ""} の FW` });
+        if (at && stop?.at && lit) this.notes.push({ x: at[0], y: at[1] + 17, s: stop.at === "host" ? T("ホストの FW") : T`PVE の FW（${this.model.nodes.get(stop.at === "out" ? f : f === e.a ? e.b : e.a)?.label ?? ""}）` });
       }
     }
     this.deaf(rel);
@@ -952,7 +967,8 @@ export class View {
     const stopping = guest ? this.model.blockCount(Number(n.id.slice(1))) : 0;
     if (stopping) text(T`${stopping} 件を止めています`, b.y - b.r - (deck && (this.model.ports.get(n.id)?.length ?? 0) > 2 ? 32 : 13), "600 12px system-ui, sans-serif", "#ff9aa5");
     if (n.sub && !(n.kind === "cast" && deck)) text(deck && focus !== n.id ? n.sub.replace(/, .*/, " …") : n.sub, guest ? base : below(29), `${px(12)} ${mono}`, "#93a2ba");
-    if (n.geo) text(short(n.geo, 26, true), below(n.sub ? 44 : 29), "11.5px system-ui, sans-serif", "#b39a86");
+    const geo = [org(n.org), n.geo].filter(Boolean).join(" ");
+    if (geo) text(short(geo, 26, true), below(n.sub ? 44 : 29), "11.5px system-ui, sans-serif", "#b39a86");
     g.globalAlpha = 1;
   }
 }

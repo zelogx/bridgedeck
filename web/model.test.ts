@@ -7,7 +7,7 @@ import { hops, icmpMeaning, inNet, tcpOptions } from "./model";
 import { Conv, findings, outcome, Stats } from "./stats";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Flow, isCast, isPrivate, MAX_PEERS, Model, NODE_TTL, prefix64, serviceName } from "./model";
+import { Flow, isCast, isExit, isPrivate, MAX_PEERS, Model, NODE_TTL, prefix64, serviceName } from "./model";
 
 const flow = (o: Partial<Flow>): Flow => ({
   vmid: 1, nic: "net0", dir: "out", proto: 6, src: "10.0.0.1", dst: "10.0.0.2", sport: 40000, dport: 443,
@@ -272,7 +272,7 @@ test("外から始まった接続と相手を、国ごとにまとめる", () =>
   assert.deepEqual(m.countries().map(c => [c.code, c.syn, c.peers, c.seen]), [["CN", 2, 0, 3000], ["US", 1, 1, -95_000]]);
   m.span = "all";
   assert.deepEqual(m.countries().map(c => [c.code, c.syn, c.peers]), [["US", 0, 1]]);
-  assert.equal(m.nodes.get(`p${X}`)!.geo, "Example (US)");
+  assert.deepEqual([m.nodes.get(`p${X}`)!.org, m.nodes.get(`p${X}`)!.geo], ["Example", "(US)"]);
 });
 
 test("一覧の行から、キャプチャの指定が分かる", () => {
@@ -386,19 +386,36 @@ test("止めている相手の判定: 範囲・対象のゲスト・期限", () 
   assert.deepEqual([...m.stops.keys()], ["p1.2.3.4|g1"]);
 });
 
-test("デモ用の表示は、自分の IP・名前・IPv6 だけを隠し、似た IP や相手は残す", () => {
+test("デモ用の表示は、自分の IP・名前・IPv6 と、外の相手を隠し、LAN の IP や時刻は残す", () => {
   const m = two();
   m.setExits([{ bridge: "vmbr0", gateway: "192.168.1.254", public: "203.0.113.5" }]);
-  m.setNames([{ ip: "203.0.113.5", name: "a-203-0-113-5.isp.example", verified: true, source: "ptr" }, { ip: "2001:db8:1:a1b0::9", name: "home.example", verified: true, source: "dns" }, { ip: "9.9.9.9", name: "dns9.example", verified: true, source: "ptr" }]);
+  m.setNames([{ ip: "203.0.113.5", name: "a-203-0-113-5.isp.example", verified: true, source: "ptr" }, { ip: "2001:db8:1:a1b0::9", name: "home.example", verified: true, source: "dns" }]);
   m.setNeighbors([{ vmid: 1, nic: "net0", ip: "2001:db8:1:a1b0::9" }], 0);
-  const k = new Mask();
-  assert.equal(k.apply("203.0.113.5"), "203.0.113.5");
+  const k = new Mask(), IP = "•••.•••.•••.•••";
   assert.ok(k.add(m.mine()) && !k.add(m.mine()));
-  assert.equal(k.apply("203.0.113.5 203.0.113.50 1203.0.113.5 203.0.113.5:443"), "•••.•••.•••.••• 203.0.113.50 1203.0.113.5 •••.•••.•••.•••:443");
-  assert.equal(k.apply("A-203-0-113-5.isp.example / dns9.example / home.example ?"), "（自分の名前） / dns9.example / （自分の名前） ?");
-  assert.equal(k.apply("2001:db8:1:a1b0::9 と 2001:db8:1::/48 と 2001:db8:12::1 と 192.168.1.254"), "••••:••••:… と ••••:••••:… と 2001:db8:12::1 と 192.168.1.254");
-  k.add({ ips: ["198.51.100.9"], names: ["admin@pve"], nets: [] }); // IP が変わっても、前のものを隠し続ける
-  assert.equal(k.apply("203.0.113.5 198.51.100.9 admin@pve"), "•••.•••.•••.••• •••.•••.•••.••• （自分の名前）");
+  // 相手は、前もって知らなくても隠す
+  assert.equal(k.apply("203.0.113.5 203.0.113.50:443 198.51.100.0/24 (9.9.9.9). 9.9.9.9、"), `${IP} ${IP}:443 ${IP}/24 (${IP}). ${IP}、`);
+  assert.equal(k.apply("2001:db8:1:a1b0::9 と 2001:db8:1::/48 と 2001:DB8:12::1 と 2001:db8:1:2:3:4:5:6"), "••••:••••:… と ••••:••••:… と ••••:••••:… と ••••:••••:…");
+  const stay = "192.168.1.254 10.0.0.1:443 172.16.0.0/12 100.64.0.1 255.255.255.255 0.0.0.0/0 224.0.0.251 fd00::1 fe80::1/64 ff02::fb :: ::1 1:23:45 23:59:59 02:00:00:00:00:01 0.3.2 1.2.3.4.5 v7.0.14-36";
+  assert.equal(k.apply(stay), stay);
+  k.know(["dns9.example", "Mirror.Example.org"]); // 相手の名前。似た名前は残す
+  assert.equal(k.apply("A-203-0-113-5.isp.example / dns9.example ? / mirror.example.org:443 / my.dns9.example / nas.local"), "（自分の名前） / （相手の名前） ? / （相手の名前）:443 / my.dns9.example / nas.local");
+  k.add({ ips: ["198.51.100.9"], names: ["admin@pve"], nets: [], guests: [{ vmid: 301, name: "app" }] });
+  assert.equal(k.apply("admin@pve CT 301 app（net0） CT 301 apple CT 302 app"), "（自分の名前） CT 301（net0） CT 301 apple CT 302 app");
+  const ssh = `root@${"192.168.1.10"}`; // つなげて書くと、公開用の検査がメールアドレスと見る
+  assert.equal(k.apply(`bob@pve、carol.x@my-ldap: root@pam dev@example.com ${ssh}`), `（ユーザー名）、（ユーザー名）: root@pam dev@example.com ${ssh}`);
+});
+
+test("出口は、外に出られると分かったブリッジだけ", () => {
+  assert.deepEqual([{ bridge: "a", ip: "192.168.1.2", gateway: "192.168.1.1" }, { bridge: "b", public: "203.0.113.5" }, { bridge: "c", gateway: "10.0.0.1", source: "set" }].map(isExit), [true, true, true]);
+  assert.deepEqual([{ bridge: "d" }, { bridge: "e", ip: "10.2.0.254" }, { bridge: "f", ip: "10.1.0.254", gateway: "10.1.0.254" }].map(isExit), [false, false, false]);
+});
+
+test("転送オフは、ホストの IP と網への経路があるのに中継しないときだけ言う", () => {
+  const m = new Model(), b = (name: string, o: object) => ({ name, type: "linux-bridge", uplinks: [], ...o });
+  m.setBridges([b("on", { ips: ["10.1.0.1"], routed: true }), b("off", { ips: ["10.2.0.1"] }), b("noip", {}), b("down", { ips: ["10.3.0.1"] })], [{ to: "0.0.0.0/0", dev: "down" }, { to: "10.1.0.0/24", dev: "on" }, { to: "10.2.0.0/24", dev: "off" }, { to: "10.0.1.0/24", dev: "noip" }]);
+  assert.deepEqual(["on", "off", "noip", "down", "unknown"].map(x => m.noForward(x)), [false, true, false, false, false]);
+  assert.ok(m.kindOf("off").includes("転送オフ（net.ipv4.conf.off.forwarding=0）") && !m.kindOf("on").some(s => s.includes("転送オフ")));
 });
 
 test("CPU は使えるコアに対する割合で出し、分からないときと古いときは出さない", () => {
