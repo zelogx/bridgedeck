@@ -122,6 +122,8 @@ pvesh create /nodes/<ノード名>/firewall/rules --type in --action ACCEPT --pr
 
 証明書は PVE の CA で署名しています。PVE の CA を信頼していない PC では、PVE の画面と同じように警告が出ます。
 
+開いてみたら、あなたのネットワークがどう映ったか、[ぜひ教えてください](https://github.com/zelogx/bridgedeck/discussions/1)。一言だけでも歓迎です。
+
 ### IP アドレスでは開けません。なぜですか？
 
 **PVE 本体のログイン情報（Cookie）が、Bridgedeck に届かないようにするためです。**
@@ -320,6 +322,6 @@ uninstall で消えるものと残るものは、「[削除する](#削除する
 - 「Zelogx」「Bridgedeck」の名前とロゴを使う許可は、ライセンスに含まれません
 - 国と運営元のデータは [DB-IP](https://db-ip.com) の Lite 版（CC BY 4.0）です。ほかに使っている部品とライセンスは、deb の `/usr/share/doc/bridgedeck/copyright` にあります
 
-不具合の報告や要望は、Issue で歓迎します。コードの寄稿は、いまは受けていません（[CONTRIBUTING.md](CONTRIBUTING.md)）。
+感想・質問・相談は [Discussions](https://github.com/zelogx/bridgedeck/discussions) へ、不具合の報告や要望は Issue へどうぞ。コードの寄稿は、いまは受けていません（[CONTRIBUTING.md](CONTRIBUTING.md)）。
 
 Proxmox は Proxmox Server Solutions GmbH の登録商標です。Bridgedeck は、Proxmox 社の製品ではなく、同社の承認を受けたものでもありません。

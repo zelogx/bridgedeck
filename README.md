@@ -122,6 +122,8 @@ Open `https://bridgedeck-<node>.internal:8787/` and log in with your PVE account
 
 The certificate is signed by the CA of your PVE. On a PC that does not trust this CA, you will see the same kind of warning as for the PVE web interface.
 
+Once it is open, [tell us what your network looks like](https://github.com/zelogx/bridgedeck/discussions/2). Even one line is welcome.
+
 ### Why can't I open it by IP address?
 
 **To keep the login cookie of Proxmox VE itself away from Bridgedeck.**
@@ -320,6 +322,6 @@ What `uninstall` removes and what remains: see [Uninstall](#uninstall).
 - The license does not include permission to use the names or logos "Zelogx" and "Bridgedeck"
 - Country and operator data is the Lite version of [DB-IP](https://db-ip.com) (CC BY 4.0). Other components and their licenses are listed in `/usr/share/doc/bridgedeck/copyright` in the package
 
-Bug reports and feature requests are welcome as issues. Code contributions are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
+Feedback and questions are welcome in [Discussions](https://github.com/zelogx/bridgedeck/discussions), bug reports and feature requests as issues. Code contributions are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Proxmox is a registered trademark of Proxmox Server Solutions GmbH. Bridgedeck is not affiliated with or endorsed by Proxmox.
