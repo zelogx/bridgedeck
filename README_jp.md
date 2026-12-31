@@ -65,19 +65,22 @@ bridgedeck setup
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)" _ 0.3.1
 ```
 
-[`install.sh`](install.sh) は、[Releases](https://github.com/zelogx/bridgedeck/releases) から deb をダウンロードし、チェックサムを照合して、`apt` で入れます。自分で deb をダウンロードして、`apt install ./bridgedeck_<版>_amd64.deb` で入れることもできます。
+[`install.sh`](install.sh) は、[Releases](https://github.com/zelogx/bridgedeck/releases) から deb をダウンロードし、**チェックサムを照合してから** `apt` で入れます。合わなければ、何も入れずに止まります。自分で deb をダウンロードして、`apt install ./bridgedeck_<版>_amd64.deb` で入れることもできます。
 
 setup は、先に環境を確かめます。合わなければ、何も変えずに終わります。
 
-### ダウンロードしたものを確かめる
+### 入れる前に、どこで作られたかを確かめる（したい人だけ）
 
-Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明を付けています。ダウンロードした deb を確かめるには、[GitHub CLI](https://cli.github.com/) の入った PC で次を実行します（PVE でなくてもかまいません）。
+チェックサムは `install.sh` が照合します。Releases に置くファイルは GitHub Actions で作り、どこで作ったかを示す署名付きの証明も付けています。そこまで確かめたいときは、[GitHub CLI](https://cli.github.com/) の入った PC で deb をダウンロードして確かめ、その deb を入れます。
 
 ```bash
-gh attestation verify bridgedeck_<版>_amd64.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
+gh release download --repo zelogx/bridgedeck --pattern "*.deb" --output bridgedeck.deb
+gh attestation verify bridgedeck.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
 ```
 
-このリポジトリから作られ、その後に変えられていないことが分かります。入っている部品の一覧（SBOM、CycloneDX）は、deb と同じ場所と、導入後の `/usr/share/doc/bridgedeck/sbom.cdx.json` にあります。
+`bridgedeck.deb` を PVE のホストに移して、`apt install ./bridgedeck.deb` を実行します。版を指定するときは、`download` の後に足します（例: `gh release download v0.3.1 …`）。
+
+確かめると、このリポジトリから作られ、その後に変えられていないことが分かります。入っている部品の一覧（SBOM、CycloneDX）は、deb と同じ場所と、導入後の `/usr/share/doc/bridgedeck/sbom.cdx.json` にあります。
 
 ### 更新する
 

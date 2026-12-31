@@ -65,19 +65,22 @@ To install a specific version, add its number after `_`:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/zelogx/bridgedeck/main/install.sh)" _ 0.3.1
 ```
 
-[`install.sh`](install.sh) downloads the deb from [Releases](https://github.com/zelogx/bridgedeck/releases), compares its checksum and installs it with `apt`. You can also download the deb yourself and run `apt install ./bridgedeck_<version>_amd64.deb`.
+[`install.sh`](install.sh) downloads the deb from [Releases](https://github.com/zelogx/bridgedeck/releases), **compares its checksum, and only then** installs it with `apt`. If the checksum does not match, it stops and installs nothing. You can also download the deb yourself and run `apt install ./bridgedeck_<version>_amd64.deb`.
 
 `setup` checks the environment first. If a requirement is not met, it stops without changing anything.
 
-### Check the download
+### Before installing: check where the file was built (optional)
 
-The files on the Releases page are built by GitHub Actions and carry a signed proof of where they came from. To check a deb you downloaded, run this with the [GitHub CLI](https://cli.github.com/) on any PC:
+`install.sh` compares the checksum for you. The files on the Releases page are also built by GitHub Actions and carry a signed proof of where they came from. To check that too, download the deb on a PC with the [GitHub CLI](https://cli.github.com/), check it, and then install that same file:
 
 ```bash
-gh attestation verify bridgedeck_<version>_amd64.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
+gh release download --repo zelogx/bridgedeck --pattern "*.deb" --output bridgedeck.deb
+gh attestation verify bridgedeck.deb --repo zelogx/bridgedeck --signer-workflow zelogx/bridgedeck/.github/workflows/build.yml
 ```
 
-It shows that the file was built from this repository and was not changed afterwards. The list of bundled components (SBOM, CycloneDX) is next to the deb, and in `/usr/share/doc/bridgedeck/sbom.cdx.json` after installation.
+Copy `bridgedeck.deb` to the PVE host and run `apt install ./bridgedeck.deb`. For a specific version, add it after `download` (example: `gh release download v0.3.1 …`).
+
+The check shows that the file was built from this repository and was not changed afterwards. The list of bundled components (SBOM, CycloneDX) is next to the deb, and in `/usr/share/doc/bridgedeck/sbom.cdx.json` after installation.
 
 ### Update
 
