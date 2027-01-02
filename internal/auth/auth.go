@@ -210,14 +210,14 @@ func (m *Manager) Login(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		m.forgive(ip, user)
 		m.Audit(user, ip, "login failed", err.Error())
-		answer(w, http.StatusServiceUnavailable, failure{Error: "could not verify with PVE. Check that PVE is running"})
+		answer(w, http.StatusServiceUnavailable, failure{Error: told(err, "could not verify with PVE. Check that PVE is running")})
 		return
 	}
 	m.forgive(ip, user)
 	can, err := m.pve.rights(r.Context(), id)
 	if err != nil {
 		m.Audit(id, ip, "login failed", err.Error())
-		answer(w, http.StatusServiceUnavailable, failure{Error: "could not check permissions with PVE"})
+		answer(w, http.StatusServiceUnavailable, failure{Error: told(err, "could not check permissions with PVE")})
 		return
 	}
 	if can.Outside {
@@ -390,7 +390,7 @@ func (m *Manager) Logout(w http.ResponseWriter, r *http.Request) {
 func (m *Manager) Realms(w http.ResponseWriter, r *http.Request) {
 	l, err := m.pve.realms(r.Context())
 	if err != nil {
-		answer(w, http.StatusServiceUnavailable, failure{Error: "cannot reach the PVE API"})
+		answer(w, http.StatusServiceUnavailable, failure{Error: told(err, string(errReach))})
 		return
 	}
 	answer(w, http.StatusOK, l)

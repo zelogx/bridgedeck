@@ -25,5 +25,5 @@ body:
     id: log
     attributes:
       label: Logs, if any / ログ（あれば）
-      description: "`journalctl -u 'bridgedeck*' --since -10min`"
+      description: "`journalctl -u 'bridgedeck*' -u pveproxy -u pvedaemon --since -1h` (longer ago? use `-6h` / もっと前のことなら `-6h` などに)"
       render: text

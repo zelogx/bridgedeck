@@ -304,6 +304,26 @@ bridgedeck uninstall            # remove everything
 
 What `uninstall` removes and what remains: see [Uninstall](#uninstall).
 
+## If Bridgedeck itself does not work
+
+Run these as root on the PVE host, as soon as you can after the problem. If more than an hour has passed, make `-1h` longer, such as `-6h`:
+
+```bash
+bridgedeck status
+journalctl -u 'bridgedeck*' -u pveproxy -u pvedaemon --since -1h
+```
+
+The second command shows the logs of Bridgedeck and of the PVE API in order of time. Where to look first:
+
+| Problem | Look for lines from |
+| --- | --- |
+| The page does not open, or you cannot log in | `bridgedeck-web`, `pveproxy`, `pvedaemon` |
+| No guests or no traffic in the drawing | `bridgedeck-collector` |
+| A capture does not start, or stops halfway | `bridgedeck-capture`, `bridgedeck-web` |
+| A block does not work | `bridgedeck-block` |
+
+If you cannot find the cause, please open an [issue](https://github.com/zelogx/bridgedeck/issues) with the output of both commands. Issues are public, and the logs contain IP addresses, host names and user names. Mask what you do not want to share.
+
 ## Limits of this version
 
 - Runs on a single node. Connections that existed before Bridgedeck started may be missing their path through a router

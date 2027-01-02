@@ -32,15 +32,22 @@ async function showLogin(why = ""): Promise<void> {
   $("login").hidden = false; $("loginerr").textContent = why;
   input("password").value = input("code").value = ""; $("coderow").hidden = true;
   $("user").focus();
+  let told = "";
   try {
-    const l = await (await fetch("/api/realms")).json() as { realm: string; comment: string; default: number }[];
+    const r = await fetch("/api/realms");
+    if (!r.ok) { told = srv((await r.json() as { error?: string }).error ?? ""); throw new Error("realms"); }
+    const l = await r.json() as { realm: string; comment: string; default: number }[];
     const box = $("realm") as HTMLSelectElement;
     box.replaceChildren(...l.map(r => new Option(r.comment || r.realm, r.realm, false, !!r.default)));
     let last: string | null = null;
     try { last = localStorage.getItem("bridgedeck.realm"); } catch { /* 初期値を使う */ }
     const first = l.find(r => r.realm === last) ?? l.find(r => r.default) ?? l.find(r => r.realm === "pam");
     if (first) box.value = first.realm;
-  } catch { $("loginerr").textContent = T("PVE の API につながりません"); }
+  } catch {
+    const more = document.createElement("small");
+    more.textContent = T("くわしい理由は、PVE のホストで journalctl -u bridgedeck-web を実行すると出ます");
+    $("loginerr").replaceChildren(told || T("PVE の API につながりません"), document.createElement("br"), more);
+  }
 }
 
 // つなぐ前に呼ぶ。ログインが要るなら画面を出して false を返す

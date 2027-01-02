@@ -57,6 +57,8 @@ type PVE struct {
 	token string
 	c     http.Client
 	quiet sync.Map // VMID → ゲストエージェントが答えないので、待っている間（silence）
+
+	logged sync.Map // outage → 最後にログに書いた時刻（fail）
 }
 
 // api は、問い合わせ先。文字列を組み立てて変えられないよう、固定にする。実際につなぐ先は、NewPVE が起動時に 1 つに決める
@@ -110,13 +112,22 @@ func (p *PVE) do(ctx context.Context, method, path string, form url.Values, v an
 	}
 	w, err := p.c.Do(r)
 	if err != nil {
-		return 0, errors.New("cannot reach the PVE API")
+		return 0, p.fail(why(err), err)
 	}
 	defer w.Body.Close()
-	if w.StatusCode != http.StatusOK {
+	switch {
+	case w.StatusCode == http.StatusOK:
+	case w.StatusCode == http.StatusUnauthorized && form == nil:
+		return w.StatusCode, p.fail(errUnauthorized, errors.New(w.Status))
+	case w.StatusCode > 511: // pveproxy が pvedaemon につなげないときは 595 など。標準にはない番号
+		return w.StatusCode, p.fail(errDaemon, errors.New(w.Status))
+	default:
 		return w.StatusCode, errors.New("PVE API: " + http.StatusText(w.StatusCode))
 	}
-	return w.StatusCode, json.NewDecoder(io.LimitReader(w.Body, 4<<20)).Decode(&struct{ Data any }{v})
+	if err := json.NewDecoder(io.LimitReader(w.Body, 4<<20)).Decode(&struct{ Data any }{v}); err != nil {
+		return w.StatusCode, p.fail(errForm, err)
+	}
+	return w.StatusCode, nil
 }
 
 // login は、パスワードを確かめて、PVE が正規化したユーザー名を返す。
@@ -459,5 +470,12 @@ type Realm struct {
 
 func (p *PVE) realms(ctx context.Context) (l []Realm, err error) {
 	_, err = p.do(ctx, http.MethodGet, "/access/domains", nil, &l)
+	var o outage
+	switch {
+	case err != nil && !errors.As(err, &o):
+		err = p.fail(errStatus, err)
+	case err == nil && len(l) == 0: // pam と pve は必ずある
+		err = p.fail(errForm, errors.New("no realms"))
+	}
 	return l, err
 }

@@ -304,6 +304,26 @@ bridgedeck uninstall            # すべて消す
 
 uninstall で消えるものと残るものは、「[削除する](#削除する)」にあります。
 
+## Bridgedeck がうまく動かないとき
+
+問題が起きたら、なるべくすぐに、PVE のホストの root で次を実行します。1 時間以上たっているときは、`-1h` を `-6h` などに延ばしてください。
+
+```bash
+bridgedeck status
+journalctl -u 'bridgedeck*' -u pveproxy -u pvedaemon --since -1h
+```
+
+2 つ目のコマンドは、Bridgedeck と PVE の API のログを、時刻の順に並べて出します。最初に見る所の目安です。
+
+| 起きていること | 見る行 |
+| --- | --- |
+| 画面が開かない、ログインできない | `bridgedeck-web`、`pveproxy`、`pvedaemon` |
+| 図にゲストや通信が出ない | `bridgedeck-collector` |
+| キャプチャが始まらない、途中で止まる | `bridgedeck-capture`、`bridgedeck-web` |
+| ブロックが効かない | `bridgedeck-block` |
+
+原因が分からないときは、両方の結果を付けて [Issue](https://github.com/zelogx/bridgedeck/issues) で知らせてください。Issue は公開されます。ログには IP アドレス、ホスト名、ユーザー名が入るので、出したくないものは伏せてください。
+
 ## この版でできないこと
 
 - 1 台のノードだけで動きます。Bridgedeck が動く前からあった接続は、途中のルーターを通る経路が分からないことがあります
